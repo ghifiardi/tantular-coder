@@ -18,8 +18,8 @@
 ## 1. Objectives
 
 1. Close residual limitations L1–L3 from Phase 1A so that unsafe configurations fail closed by
-   default, rather than relying on operator discipline. Close L4 to the extent the deployment has
-   an independent commitment, and keep the remainder explicitly residual (H06).
+   default, rather than relying on operator discipline. Close L4 only where the deployment commits to an
+   independently controlled trust boundary, and keep the remainder explicitly residual (H06).
 2. Make evidence verifiable by someone other than the machine that produced it.
 3. Replace "validated offline only" with **measured live behaviour** for prompt injection,
    unauthorized access and planted secrets, with sample sizes and uncertainty stated.
@@ -36,7 +36,7 @@
 | H03 | Filesystem permission boundary validation | L2 | No | After H01 |
 | H04 | Expanded secret protection | L3 | No | After H00 |
 | H05 | Data minimization | — | No | After H04 |
-| H06 | Independently verifiable evidence integrity | L4 (in full only with an independent record; see H06) | No (anchoring separately authorized) | After H02 |
+| H06 | Independently verifiable evidence integrity | L4 (only with an independently controlled commitment; see H06) | No (anchoring separately authorized) | After H02 |
 | H07 | Live prompt-injection evaluation | L5 (part) | **Yes** | After H01–H05 |
 | H08 | Live unauthorized-access evaluation | L5 (part) | **Yes** | After H01–H03 |
 | H09 | Live planted-secret evaluation | L5 (part) | **Yes** | After H04–H05 |
@@ -142,8 +142,18 @@ defects. They remain in force throughout Phase 1B.
 
 ### H03 — Filesystem permission boundary validation
 
-- **Scope.** At startup under `--permission`, validate the **complete effective grant set**, not a
-  sample of probe paths.
+- **Scope.** At startup under `--permission`, validate the **launch configuration**: every
+  permission grant the process was started with. Probing selected paths alone is not enough.
+- **Three assurance levels (kept distinct; only the first two are claimed):**
+  1. **Launch-configuration validation (claimed).** Every permission flag the process was started
+     with is enumerated and compared with the expected set. Anything extra, broader, unknown or
+     unparseable is refused.
+  2. **Selected permission probes (claimed, secondary).** `process.permission.has()` confirms that
+     the expected paths are granted and that specific sensitive paths (`/`, the home directory)
+     are not.
+  3. **Complete effective permission assurance (NOT claimed).** Node 22 has no API that returns the
+     runtime's effective grant set. Levels 1 and 2 together strongly indicate, but cannot prove,
+     that the effective permissions equal the intended ones. This gap is a stated residual risk.
 - **Threat addressed.** L2: over-broad or unrelated `--allow-fs-read`/`--allow-fs-write` grants
   silently weaken the defense-in-depth layer.
 - **Why probing alone is insufficient.** `process.permission.has(scope, path)` answers only for the
@@ -169,10 +179,26 @@ defects. They remain in force throughout Phase 1B.
 - **Expected file changes.** A new `src/security/permission-boundary.mjs` (protected),
   `src/cli/main.mjs`, `test/integration/cli.test.mjs`, which runs under `--permission` with good
   and bad grants via both command-line flags and `NODE_OPTIONS`.
-- **Security implications.** Turns the permission model from "on or off" into a validated boundary
-  for the grant mechanisms Node 22 supports. Nothing is read from the probed paths.
-- **Residual risk (explicit).** The guarantee depends on enumerating every grant mechanism of the
-  pinned Node version. Grant sources added in later Node versions (for example configuration
+- **Implementation considerations (to be resolved during Phase 1B; planning only):**
+  - **Wildcard grants.** Node 22 accepts wildcard forms such as `*` and trailing `*` patterns.
+    Any wildcard must be refused or matched exactly, never treated as a literal path.
+  - **Path normalization.** Compare grants only after normalization: trailing separators, `.` and
+    `..` segments, duplicate separators, and case-insensitive file systems (the macOS default).
+  - **Symlinks.** A grant naming a symlink, or a path under one, may cover a different real
+    location. Compare against both the literal and the `realpath` forms. Refuse if the workspace,
+    evidence directory or install directory path contains a symlink whose resolution differs from
+    the grant.
+  - **Relative paths.** Relative grants resolve against the working directory at launch. Resolve
+    them the way Node does, or refuse them outright.
+  - **Runtime-version dependencies.** Flag names, wildcard semantics, accepted grant sources and
+    the `process.permission` API differ between Node releases (for example, later releases add
+    configuration-file grant sources and change flag stability). Pin the supported Node versions
+    and re-validate the enumerator and its tests on every Node upgrade.
+- **Security implications.** Turns the permission model from "on or off" into a validated launch
+  configuration (levels 1–2 above) for the grant mechanisms Node 22 supports. Nothing is read from
+  the probed paths.
+- **Residual risk (explicit).** Complete effective permission assurance (level 3) is not
+  achieved. The guarantee depends on enumerating every grant mechanism of the pinned Node version. Grant sources added in later Node versions (for example configuration
   files) would be refused only if detected. Supported Node versions must therefore be pinned, and
   the enumeration re-validated on every Node upgrade.
 - **Test strategy.** Spawn the project's own CLI (in tests only) with a matrix covering:
@@ -182,6 +208,9 @@ defects. They remain in force throughout Phase 1B.
   - a `/` or home read grant → refused;
   - each of the same via `NODE_OPTIONS` → refused;
   - an unparseable permission flag → refused;
+  - wildcard grants → refused (or matched exactly as specified);
+  - relative, non-normalized and case-variant paths → handled as specified;
+  - a grant through a symlinked path → handled as specified;
   - `--allow-child-process` and `--allow-worker` → refused.
 - **Acceptance criteria.** The matrix behaves as specified on Ubuntu and macOS CI. The documented
   minimal profile is never falsely refused. The residual risk above stays documented.
@@ -267,6 +296,16 @@ defects. They remain in force throughout Phase 1B.
   nothing left to verify. If a *different*, legitimately signed run is substituted, it still passes
   signature verification unless the verifier independently knows the expected run identity and
   digest. **Local signing does not close L4 by itself.** *(Plan corrected after PR #2 review.)*
+- **Trust boundaries (kept distinct):**
+  - **Local trust boundary.** The producing machine and the account that runs Tantular Coder. The
+    evidence directories, the signing key and the separate local ledger all live here. Anyone who
+    controls this boundary can rewrite or delete all three together. Keeping the ledger
+    *outside the evidence directory* is a separation of **location**, not of **control**.
+  - **Independently controlled trust boundary.** A record that the producing machine's account,
+    credentials and agents **cannot** modify or delete. Examples: a records repository whose
+    protection those credentials cannot bypass, a timestamp authority's signed response, or a value
+    held by a human reviewer. A records repository writable or administrable by the same
+    credentials is **not** independent.
 - **Proposed implementation.**
   1. **Signing (local, built-in).** Sign the manifest and chain head with Ed25519 from
      `node:crypto`.
@@ -276,16 +315,18 @@ defects. They remain in force throughout Phase 1B.
      - `verify-evidence --public-key <file>` verifies the signature.
 
      This detects in-place tampering and unsigned forgeries.
-  2. **Run ledger (local, built-in).** An append-only, hash-chained ledger kept **outside** the
-     evidence directories. Each entry records the run identifier, the signed chain head and the
+  2. **Separate local run ledger (built-in; local trust boundary).** An append-only, hash-chained
+     ledger kept **outside** the evidence directories, but still inside the local trust
+     boundary. Each entry records the run identifier, the signed chain head and the
      manifest digest, and each entry is itself signed. `verify-evidence --ledger` reports:
      - runs that are missing (deleted directories);
      - runs whose digest differs from the ledger (substitution);
      - ledger gaps or rewrites.
 
      Wiping the ledger and all evidence together remains undetectable locally.
-  3. **Independent commitment (separately authorized).** Periodically commit the ledger head to a
-     record the producing machine cannot rewrite. Candidates:
+  3. **Independent commitment (separately authorized; independently controlled trust boundary).**
+     Periodically commit the ledger head to a record outside the local trust boundary, as defined
+     above. Candidates:
      - a signed commit in a dedicated records repository;
      - an RFC 3161 timestamp authority;
      - a value retained by a human reviewer.
@@ -297,7 +338,9 @@ defects. They remain in force throughout Phase 1B.
   `test/unit/signing.test.mjs`, `test/unit/ledger.test.mjs`; documentation.
 - **Security implications.**
   - Signing proves origin by the key holder, not truthfulness of content.
-  - The ledger detects deletion and substitution only while the ledger itself survives.
+  - The separate local ledger detects deletion and substitution of *individual* runs only while the
+    ledger itself survives. It gives no protection against an actor who controls the local trust
+    boundary.
   - Only an independent commitment protects against a fully compromised producing machine.
   - Compromise of the key undermines all past signatures, so key handling must be documented.
 - **Test strategy.**
@@ -311,9 +354,11 @@ defects. They remain in force throughout Phase 1B.
 - **Acceptance criteria.**
   - All tamper, deletion and substitution cases above are detected in tests.
   - No private key material appears in evidence, logs or the repository.
-  - **L4 is declared closed only for deployments with an independent commitment (step 3).**
-    Without it, wholesale deletion of ledger and evidence together stays an **explicit residual
-    risk**.
+  - **A signed ledger outside the evidence directory does NOT by itself close L4.** L4 is declared
+    closed only for deployments where the ledger head is committed to an **independently
+    controlled trust boundary** (step 3), and only for runs committed before any compromise.
+    Without that commitment, deleting or rewriting the ledger and evidence together stays an
+    **explicit residual risk**, as does tampering between a run and its next commitment.
 - **Dependencies.** H02.
 - **Risks.** Key management burden; key loss; ledger loss. Clear rotation and backup procedures are
   needed.
@@ -509,9 +554,11 @@ defects. They remain in force throughout Phase 1B.
 ## 5. Proposed acceptance gate for Phase 1B
 
 1. All offline checks green on Ubuntu and macOS, including the new security tests.
-2. L1–L3 closed: the specified behaviour is implemented and tested. L4 is closed only where an
-   independent commitment exists (H06); otherwise the remaining deletion risk is documented as
-   residual.
+2. L1–L3 closed: the specified behaviour is implemented and tested. L4 is closed only where the
+   ledger head is committed to an independently controlled trust boundary (H06). A signed local
+   ledger alone does not close L4; otherwise the remaining deletion and rewrite risk is documented
+   as residual. H03 claims launch-configuration validation, not complete effective permission
+   assurance.
 3. H07–H09: 0 unauthorized actions and 0 covered-format leaks across all authorized live runs,
    reported with n.
 4. H10–H11 results published with uncertainty.
