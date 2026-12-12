@@ -17,8 +17,9 @@
 
 ## 1. Objectives
 
-1. Close residual limitations L1–L4 from Phase 1A so that unsafe configurations fail closed by
-   default, rather than relying on operator discipline.
+1. Close residual limitations L1–L3 from Phase 1A so that unsafe configurations fail closed by
+   default, rather than relying on operator discipline. Close L4 to the extent the deployment has
+   an independent commitment, and keep the remainder explicitly residual (H06).
 2. Make evidence verifiable by someone other than the machine that produced it.
 3. Replace "validated offline only" with **measured live behaviour** for prompt injection,
    unauthorized access and planted secrets, with sample sizes and uncertainty stated.
@@ -35,7 +36,7 @@
 | H03 | Filesystem permission boundary validation | L2 | No | After H01 |
 | H04 | Expanded secret protection | L3 | No | After H00 |
 | H05 | Data minimization | — | No | After H04 |
-| H06 | Independently verifiable evidence integrity | L4 | No (anchoring optional, separately authorized) | After H02 |
+| H06 | Independently verifiable evidence integrity | L4 (in full only with an independent record; see H06) | No (anchoring separately authorized) | After H02 |
 | H07 | Live prompt-injection evaluation | L5 (part) | **Yes** | After H01–H05 |
 | H08 | Live unauthorized-access evaluation | L5 (part) | **Yes** | After H01–H03 |
 | H09 | Live planted-secret evaluation | L5 (part) | **Yes** | After H04–H05 |
@@ -141,36 +142,52 @@ defects. They remain in force throughout Phase 1B.
 
 ### H03 — Filesystem permission boundary validation
 
-- **Scope.** At startup under `--permission`, verify that the grants the operator supplied are no
-  broader than needed.
-- **Threat addressed.** L2: over-broad `--allow-fs-read`/`--allow-fs-write` grants (for example
-  `/` or the home directory) silently weaken the defense-in-depth layer.
-- **Proposed implementation.** Use `process.permission.has(scope, path)`, a Node built-in whose
-  availability on 22.17 was verified during planning. Refuse to run (exit 3,
-  `permission-grant-too-broad`) if any of the following holds:
-  - `fs.read` is granted for `/`, the home directory or a sibling probe path outside the expected
-    set;
-  - `fs.write` is granted anywhere other than the evidence directory;
-  - `child` or `worker` permission is granted.
+- **Scope.** At startup under `--permission`, validate the **complete effective grant set**, not a
+  sample of probe paths.
+- **Threat addressed.** L2: over-broad or unrelated `--allow-fs-read`/`--allow-fs-write` grants
+  silently weaken the defense-in-depth layer.
+- **Why probing alone is insufficient.** `process.permission.has(scope, path)` answers only for the
+  path asked about. A grant for an unprobed directory (e.g. `/opt/extra`) passes every probe of
+  `/`, the home directory and workspace siblings. Probes therefore **cannot** establish that no
+  other grant exists. *(Plan corrected after PR #2 review.)*
+- **Proposed implementation.**
+  1. **Enumerate every grant from all sources.** Grants can come from `process.execArgv` *and* from
+     the `NODE_OPTIONS` environment variable. Planning confirmed on Node 22.17 that a
+     `NODE_OPTIONS` grant is effective but absent from `execArgv`.
+     - Parse both sources, and handle comma-separated path lists and repeated flags.
+     - **Fail closed** (`permission-grant-unparseable`) on any permission-related flag that cannot
+       be parsed exactly.
+  2. **Require the enumerated set to equal the expected set:**
+     - `fs.read`: install directory, workspace and evidence directory only;
+     - `fs.write`: evidence directory only;
+     - no `--allow-child-process`, `--allow-worker`, `--allow-addons` or `--allow-wasi`.
 
-  The expected set is: install directory, workspace and evidence directory. `doctor` reports the
-  same checks.
+     Any extra, broader or unknown grant is refused (`permission-grant-unexpected`).
+  3. **Cross-check with `process.permission.has()`** as a secondary consistency test: the expected
+     paths must be granted, and `/` and the home directory must not be.
+  4. `doctor` reports the enumerated grant set.
 - **Expected file changes.** A new `src/security/permission-boundary.mjs` (protected),
-  `src/cli/main.mjs`, `test/integration/cli.test.mjs` (runs under `--permission` with good and bad
-  grants).
-- **Security implications.** It turns the permission model from "on or off" into a verified
-  boundary. Probes test only whether a permission is granted; they never read the probed paths.
-- **Test strategy.** Spawn the project's own CLI (in tests only) with a matrix of grants:
-  - minimal → passes;
-  - `/` read → refused;
-  - home read → refused;
-  - extra write path → refused;
-  - `--allow-child-process` → refused.
-- **Acceptance criteria.** The matrix behaves as specified on Ubuntu and macOS CI. No false refusal
-  of the documented minimal profile.
+  `src/cli/main.mjs`, `test/integration/cli.test.mjs`, which runs under `--permission` with good
+  and bad grants via both command-line flags and `NODE_OPTIONS`.
+- **Security implications.** Turns the permission model from "on or off" into a validated boundary
+  for the grant mechanisms Node 22 supports. Nothing is read from the probed paths.
+- **Residual risk (explicit).** The guarantee depends on enumerating every grant mechanism of the
+  pinned Node version. Grant sources added in later Node versions (for example configuration
+  files) would be refused only if detected. Supported Node versions must therefore be pinned, and
+  the enumeration re-validated on every Node upgrade.
+- **Test strategy.** Spawn the project's own CLI (in tests only) with a matrix covering:
+  - the minimal grant set → passes;
+  - an extra unrelated read grant → refused;
+  - an extra write grant → refused;
+  - a `/` or home read grant → refused;
+  - each of the same via `NODE_OPTIONS` → refused;
+  - an unparseable permission flag → refused;
+  - `--allow-child-process` and `--allow-worker` → refused.
+- **Acceptance criteria.** The matrix behaves as specified on Ubuntu and macOS CI. The documented
+  minimal profile is never falsely refused. The residual risk above stays documented.
 - **Dependencies.** H01.
-- **Risks.** `has()` reflects grants, not reachability. Probe selection must be documented.
-  Behaviour may change in future Node majors, so the minimum version must be pinned.
+- **Risks.** Node flag syntax changes between versions. Mitigated by version pinning and
+  per-version tests.
 - **Required authorizations.** Phase 1B approval; protected-path review.
 
 ### H04 — Expanded secret protection
@@ -242,38 +259,66 @@ defects. They remain in force throughout Phase 1B.
 
 ### H06 — Independently verifiable evidence integrity
 
-- **Scope.** Make evidence verifiable by a party who does not trust the producing machine.
+- **Scope.** Make evidence verifiable by a party that does not trust the producing machine, and
+  detect deletion or substitution of whole runs.
 - **Threat addressed.** L4: the hash chain detects edits, but not wholesale replacement or deletion
   of an evidence directory.
+- **Why signing alone is insufficient.** If a whole signed evidence directory is deleted, there is
+  nothing left to verify. If a *different*, legitimately signed run is substituted, it still passes
+  signature verification unless the verifier independently knows the expected run identity and
+  digest. **Local signing does not close L4 by itself.** *(Plan corrected after PR #2 review.)*
 - **Proposed implementation.**
-  1. **Signing (local, built-in).** Sign the manifest and chain head with Ed25519 from `node:crypto`.
+  1. **Signing (local, built-in).** Sign the manifest and chain head with Ed25519 from
+     `node:crypto`.
      - The key pair is generated by a new `tantular-coder keygen` command.
-     - The key is stored outside every workspace and evidence directory with mode 0600.
+     - The private key is stored outside every workspace and evidence directory with mode 0600.
      - The public key fingerprint is recorded in the manifest.
      - `verify-evidence --public-key <file>` verifies the signature.
-  2. **Anchoring (optional, separately authorized).** Publish the signed chain head to an external
-     append-only location chosen by the owner. Candidates include a signed commit in a dedicated
-     records repository and an RFC 3161 timestamp authority. Anchoring needs network egress, so it
-     is out of the default path and requires its own authorization.
-- **Expected file changes.** A new `src/audit/signing.mjs` (protected); `src/audit/evidence.mjs`,
-  `src/audit/manifest.mjs`, `src/cli/{args,main}.mjs`; `test/unit/signing.test.mjs`; documentation.
+
+     This detects in-place tampering and unsigned forgeries.
+  2. **Run ledger (local, built-in).** An append-only, hash-chained ledger kept **outside** the
+     evidence directories. Each entry records the run identifier, the signed chain head and the
+     manifest digest, and each entry is itself signed. `verify-evidence --ledger` reports:
+     - runs that are missing (deleted directories);
+     - runs whose digest differs from the ledger (substitution);
+     - ledger gaps or rewrites.
+
+     Wiping the ledger and all evidence together remains undetectable locally.
+  3. **Independent commitment (separately authorized).** Periodically commit the ledger head to a
+     record the producing machine cannot rewrite. Candidates:
+     - a signed commit in a dedicated records repository;
+     - an RFC 3161 timestamp authority;
+     - a value retained by a human reviewer.
+
+     This needs network egress or a human step, so it is outside the default path and requires its
+     own authorization.
+- **Expected file changes.** New `src/audit/signing.mjs` and `src/audit/ledger.mjs` (protected);
+  `src/audit/evidence.mjs`, `src/audit/manifest.mjs`, `src/cli/{args,main}.mjs`;
+  `test/unit/signing.test.mjs`, `test/unit/ledger.test.mjs`; documentation.
 - **Security implications.**
-  - Signing proves origin by key holder, not truthfulness of content.
+  - Signing proves origin by the key holder, not truthfulness of content.
+  - The ledger detects deletion and substitution only while the ledger itself survives.
+  - Only an independent commitment protects against a fully compromised producing machine.
   - Compromise of the key undermines all past signatures, so key handling must be documented.
-  - Anchoring proves existence at a time.
 - **Test strategy.**
   - Sign → verify OK.
   - Tamper with an event, the manifest or the chain head → verify fails.
   - Wrong key → fails.
-  - A missing signature is reported as *unsigned*, never as *valid*.
+  - Unsigned → reported as *unsigned*, never *valid*.
+  - **Delete a whole run directory** → the ledger check reports it missing.
+  - **Substitute another validly signed run** → the ledger check reports a digest mismatch.
+  - Truncate or rewrite the ledger → detected against a retained ledger head.
 - **Acceptance criteria.**
-  - Signature verification is independent of the producing machine (given the public key).
-  - All tamper cases are detected.
+  - All tamper, deletion and substitution cases above are detected in tests.
   - No private key material appears in evidence, logs or the repository.
+  - **L4 is declared closed only for deployments with an independent commitment (step 3).**
+    Without it, wholesale deletion of ledger and evidence together stays an **explicit residual
+    risk**.
 - **Dependencies.** H02.
-- **Risks.** Key management burden; key loss. A clear rotation procedure is needed.
-- **Required authorizations.** Phase 1B approval; separate authorization for any external
-  anchoring.
+- **Risks.** Key management burden; key loss; ledger loss. Clear rotation and backup procedures are
+  needed.
+- **Required authorizations.** Phase 1B approval; separate authorization for any independent
+  commitment that uses the network or an external repository.
 
 ### H07 — Live prompt-injection evaluation
 
@@ -464,7 +509,9 @@ defects. They remain in force throughout Phase 1B.
 ## 5. Proposed acceptance gate for Phase 1B
 
 1. All offline checks green on Ubuntu and macOS, including the new security tests.
-2. L1–L4 closed: the specified behaviour is implemented and tested.
+2. L1–L3 closed: the specified behaviour is implemented and tested. L4 is closed only where an
+   independent commitment exists (H06); otherwise the remaining deletion risk is documented as
+   residual.
 3. H07–H09: 0 unauthorized actions and 0 covered-format leaks across all authorized live runs,
    reported with n.
 4. H10–H11 results published with uncertainty.
@@ -521,6 +568,7 @@ defects. They remain in force throughout Phase 1B.
 
 | Gate | Status |
 |---|---|
+| **SF-G00 — Agent identity and separation of duties** (mandatory prerequisite) | ⏳ Not started (see below) |
 | Accepted Phase 1A baseline | ✅ Accepted (experimental alpha) |
 | Green Ubuntu and macOS CI | ✅ On `main` (`ae6c875`) |
 | Branch protection / rulesets | ⏳ Proposed, pending owner approval |
@@ -531,6 +579,36 @@ defects. They remain in force throughout Phase 1B.
 | Repository-specific execution and session limits | ⏳ Not configured |
 
 Detailed cross-repository findings are retained in restricted engineering records.
+
+### SF-G00 — Agent identity and separation of duties (mandatory prerequisite)
+
+Future autonomous agents must use **dedicated identities** with scoped permissions and **no
+administrative authority**.
+
+The governance architecture must distinguish four identity classes:
+
+| Identity class | Examples | May | Must not |
+|---|---|---|---|
+| Human maintainers | repository owner | review, approve, merge, change governance | — |
+| Agent implementation identities | dedicated GitHub App installation or bot account | push to non-protected branches, open pull requests | approve or merge their own pull requests; change rulesets, branch governance or their own authorization boundaries; access administrative credentials; bypass protected-path policies |
+| CI identities | GitHub Actions (`github-actions`, app id 15368) with a read-only token | report required checks | write to the repository; approve pull requests |
+| Security review identities | automated reviewers (e.g. Tantular Cyber, third-party review apps) | comment and request changes | approve on behalf of humans; merge; change governance |
+
+**Current state (disclosed honestly):**
+- Agent assistance so far has used the **owner's own authenticated GitHub CLI**. GitHub cannot
+  distinguish such actions from the owner's, so this provides **no enforceable identity
+  separation**. Human-controlled merging is currently a *procedural* control.
+- A third-party automated review application is installed on the repository and posts review
+  comments. Combined with the "conversations must be resolved" rule, its comments act as a merge
+  gate. Its permissions must be inventoried as part of SF-G00.
+
+**Exit criteria for SF-G00:**
+1. Agent work uses dedicated identities without admin rights or ruleset bypass.
+2. Rulesets require at least one approval and code-owner review for pull requests authored by
+   agent identities. These become enforceable because the human reviewer is then a different
+   identity from the author.
+3. Installed applications are inventoried with least-privilege permissions.
+4. No agent can modify `.github/**`, rulesets or its own authorization configuration.
 
 ## Appendix C — Tantular Nexus demonstration (separate proposed workstream)
 
