@@ -1,0 +1,19 @@
+{
+  "name": "tantular-coder",
+  "version": "0.1.0-phase1a",
+  "private": true,
+  "description": "Tantular Coder: a local-first, security-first agentic software engineering engine (Phase 1A, read-only tools, patch proposals only).",
+  "license": "Apache-2.0",
+  "type": "module",
+  "bin": {
+    "tantular-coder": "bin/tantular-coder.mjs"
+  },
+  "engines": {
+    "node": ">=22.17.0"
+  },
+  "scripts": {
+    "test": "node --test --test-concurrency=1 \"test/**/*.test.mjs\"",
+    "check": "node scripts/check-zero-deps.mjs && node scripts/check-forbidden-imports.mjs",
+    "bench:offline": "node benchmarks/runner.mjs --provider mock --suite offline --check"
+  }
+}

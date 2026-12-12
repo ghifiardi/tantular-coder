@@ -1,0 +1,54 @@
+# macOS
+.DS_Store
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# Node.js
+node_modules/
+dist/
+build/
+
+# Secrets and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+credentials.json
+secrets/
+
+# Model weights
+models/
+checkpoints/
+*.safetensors
+*.gguf
+*.pt
+*.pth
+*.onnx
+
+# Runtime and benchmark artifacts
+logs/
+cache/
+results/raw/
+*.log
+out/
+coverage/
+.tantular-coder/
+*.diff.tmp
+
+# Claude Code local settings
+.claude/settings.local.json
+
+# Original handoff package
+tantular-coder-handoff/
+tantular-coder-handoff.zip

@@ -1,0 +1,33 @@
+{
+  "id": "tantular-cyber",
+  "provider": "ollama",
+  "model": "tantular-cyber:latest",
+  "declaredLocality": "local",
+  "status": "observed-phase-0a",
+  "capabilities": {
+    "nativeToolCalls": true,
+    "toolCallArgsFormat": "object",
+    "reasoning": {
+      "control": "ollama-think",
+      "levels": [
+        false,
+        true
+      ],
+      "defaultOn": true,
+      "historyPolicy": "strip"
+    },
+    "maxContextTokens": 262144,
+    "seed": true,
+    "systemPromptConflict": true,
+    "cloudBacked": false,
+    "decodingMode": "autoregressive"
+  },
+  "defaults": {
+    "contextTokens": 8192,
+    "maxOutputTokens": 1024,
+    "temperature": 0,
+    "keepAlive": "5m"
+  },
+  "notes": "Future security reviewer; not used by the Phase 1A engine. Modelfile embeds a Tantular Cyber SYSTEM prompt; num_ctx 8192.",
+  "role": "future-security-reviewer"
+}

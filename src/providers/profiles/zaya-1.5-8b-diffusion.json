@@ -1,0 +1,27 @@
+{
+  "id": "zaya-1.5-8b-diffusion",
+  "provider": "openai-compatible",
+  "model": "Zyphra/ZAYA1.5-8B-Diffusion",
+  "declaredLocality": "remote",
+  "status": "placeholder-unverified",
+  "capabilities": {
+    "nativeToolCalls": false,
+    "toolCallArgsFormat": "json-string",
+    "reasoning": {
+      "control": "none",
+      "levels": [],
+      "defaultOn": false,
+      "historyPolicy": "strip"
+    },
+    "maxContextTokens": 8192,
+    "seed": false,
+    "decodingMode": "unknown"
+  },
+  "defaults": {
+    "contextTokens": 8192,
+    "maxOutputTokens": 1024,
+    "temperature": 0,
+    "keepAlive": null
+  },
+  "notes": "Deferred (discovery report section 15). Hosted vLLM endpoint, revision pin, tool-call parser, reasoning-history requirement and decoding mode are UNVERIFIED; capabilities are conservative until measured. Model card language tag: en only."
+}

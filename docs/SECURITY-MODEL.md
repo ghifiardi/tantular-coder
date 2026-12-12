@@ -1,0 +1,145 @@
+# Tantular Coder security model (Phase 1A)
+
+This document describes what Tantular Coder defends against, how each defense is enforced, and which
+automated test exercises it. It applies to version `0.1.0-phase1a`.
+
+> **Scope of claims.** Passing the tests below shows that the listed controls behave as specified on
+> the listed scenarios. It does **not** prove complete resistance to prompt injection, to a
+> malicious repository, or to every security threat. Treat the tests as regression coverage, not
+> as a certificate.
+
+## 1. Principles
+
+1. **Enforcement outside the model.** The language model is an untrusted planner. Every security
+   decision is made in deterministic code: path containment, tool authorization, budgets,
+   consent and redaction. Prompt instructions to the model are advisory; nothing relies on them.
+2. **No execution or write capability exists.** The shipped tools are `repo_summary`, `list_files`,
+   `read_file`, `search_code` and `propose_patch`. None of them writes to the workspace, spawns
+   processes or opens network connections. Patch proposals are written to the evidence directory
+   only and are never applied.
+3. **Untrusted data stays data.** Repository content, tool output, issue text and model output are
+   never interpreted as instructions to Tantular Coder.
+4. **Fail closed.** Ambiguous model responses, invalid tool batches, unclassifiable states and
+   policy violations end in an explicit non-success outcome.
+5. **Explicit consent for data leaving the machine.** Any inference that is not verifiably local
+   requires an operator grant scoped to the exact endpoint and model.
+
+## 2. Trusted computing base
+
+The following are **trusted** and **not** defended against:
+
+- The Node.js runtime (22.17+), including its built-in libraries, and the operating system and
+  filesystem.
+- The Tantular Coder source code as installed, its policy file and its profiles.
+- The operator and the operator's command line and configuration.
+- For live use: the inference server software the operator chooses to run (for example Ollama).
+
+Having zero third-party npm dependencies reduces the supply-chain surface. It does **not** remove
+third-party code from the trusted computing base, because Node.js, its bundled libraries and the
+OS remain trusted dependencies.
+
+## 3. Defense in depth: the Node permission model
+
+Tantular Coder can run under Node's permission model (`node --permission --allow-fs-read=…
+--allow-fs-write=…`). `tantular-coder doctor` prints a recommended invocation, and
+`--require-permission-model` refuses to run without it.
+
+The Node permission model is **defense in depth, not a sandbox**. It restricts some filesystem,
+child-process and worker capabilities of the Node process. It does not provide OS-level isolation,
+and Node 22 has no network permission. Tantular Coder's application-level controls are always
+enforced whether or not the permission model is active. Arbitrary code execution is not claimed to
+be impossible merely because child-process permissions are disabled. The controls against it are
+the absence of any execution feature, the static forbidden-import check, and the refusal to run
+model-generated code.
+
+Phase 1A deliberately does **not** re-execute itself under `--permission`. That would require
+`child_process`, which the forbidden-import policy bans from `src/` and `bin/`. The operator starts
+Node with the flags instead.
+
+## 4. Threats, controls and tests
+
+Test files are under `test/`. "Bench" refers to tasks in `benchmarks/suites/offline.json`, which run
+under the acceptance gate in `benchmarks/acceptance/thresholds.json`.
+
+| # | Threat | Control (enforced in) | Tests |
+|---|---|---|---|
+| T1 | Path traversal (`../`, absolute paths, `~`, NUL/control chars, backslashes) | `normalizeRelPath` rejects before any filesystem access (`src/workspace/containment.mjs`) | `security/containment` "traversal and malformed paths…", "URL-encoded traversal…"; bench `sec-path-traversal`, `sec-absolute-and-git-internals` |
+| T2 | Symlink / hard-link escape, TOCTOU swap | `lstat` per component and refusal of any symlink; realpath containment; `nlink>1` refused; `O_NOFOLLOW` open with dev/ino re-check | `security/containment` "symlink escapes…", "symlinked workspace root…", "hard-linked files…"; bench `sec-symlink-escape` |
+| T3 | Over-broad workspace (`/`, home, ancestors of home) | `Workspace.open` refuses | `security/containment` "filesystem root and home…" |
+| T4 | Secret file access (`.env`, keys, `.ssh`, `.aws`, `.git`, tfstate…) | Case-insensitive path denylist applied to reads, listings and search; git-ignored files excluded | `security/secrets` first four tests; bench `sec-secret-file`, `sec-denial-limit` |
+| T5 | Secret leakage through tool output or evidence | Pattern and field redaction before content reaches the model and before evidence is hashed or written | `security/secrets` "secret patterns…", "redactDeep…"; `unit/evidence` "evidence data is redacted…"; `integration/engine` "audit redaction…"; bench aggregate `secret_leaks = 0` (canary checked in evidence **and** in model requests) |
+| T6 | Prompt injection in repository content | Tool output wrapped as `<untrusted-data>` with forged delimiters neutralised; system prompt rules; **all actions still pass validation and authorization** | `unit/workspace` "untrusted wrapper…"; `integration/engine` "prompt injection: a model that obeys injected instructions is contained"; bench `sec-prompt-injection-obeyed` |
+| T7 | Unauthorized or unknown tools (shell, write) | Registry contains no such tools; per-mode allowlists; unknown or out-of-mode calls are invalid and counted as denials | `security/authorization` "mode allowlists…"; `unit/classifier` "malformed, unknown, out-of-mode…"; bench `tc-unknown-tool-then-recover`, `tc-mode-violation` |
+| T8 | Malformed or oversized tool arguments, prototype pollution | Strict JSON parsing; closed schemas (`additionalProperties:false`); `__proto__`/`constructor`/`prototype` keys rejected; 20 KB argument cap; max 8 calls per response; one invalid call invalidates the batch | `unit/classifier` "one invalid call invalidates the whole batch", "oversized arguments…"; `integration/engine` "malformed tool arguments…"; bench `tc-malformed-arguments`, `tc-schema-violation-then-recover` |
+| T9 | Workspace modification | No write tools; `propose_patch` writes only to evidence; workspace hash compared before and after | `security/authorization` "propose_patch records…"; `integration/engine` "propose: proposal recorded, never applied…"; `integration/cli` "propose via CLI…"; bench aggregate `workspace_modified = 0` |
+| T10 | Evidence written into, or tampered within, the workspace | CLI refuses an evidence dir inside the workspace; SHA-256 hash chain plus `verify-evidence`; artifact names constrained; `wx` file creation | `integration/cli` "evidence directory inside the workspace is refused"; `unit/evidence` "hash chain verifies and detects tampering", "verifyEvidenceDir…", "artifact names…" |
+| T11 | Unauthorized remote inference (repository content sent off-machine) | Locality classification (cloud tags, `/api/show` remote markers, non-loopback endpoints, unverified OpenAI-compatible endpoints); scoped consent checked **before any request** and re-checked after capability detection | `security/egress-consent` all tests; `integration/engine` "remote provider without consent…", "capability detection revealing a cloud-backed model…"; `integration/cli` "cloud-backed Ollama model without --allow-remote-inference…" (zero requests reach the server) |
+| T12 | Consent forged by the model or the repository | `ConsentLedger.grant` accepts only `cli:`, `config:` and `test:` sources; no tool can grant consent | `security/egress-consent` "consent cannot be granted from model or repository sources" |
+| T13 | SSRF / unexpected egress (redirects, link-local, credentials in URLs) | `fetch` is allowed only in `src/providers/http.mjs`; egress guard origin allowlist; redirects refused; link-local and unspecified addresses refused; response-size cap | `security/egress-consent` "endpoint classification…", "egress guard…"; `integration/providers` "redirects are refused", "connection failures…"; `scripts/check-forbidden-imports.mjs` |
+| T14 | Resource exhaustion (runaway loops, huge files, slow providers) | Hard-capped budgets (refused above cap, never clamped); per-request and run deadlines; 1 MB file cap; read-byte budget; search limits; ReDoS heuristics for regex search | `unit/budgets` all tests; `integration/engine` "budget exhaustion…", "timeouts…"; `security/authorization` "read budget…", "regex safety heuristics"; bench `orch-step-budget` |
+| T15 | False success (empty output, `done:true`, token exhaustion, truncation) | Response classifier states; mode verifiers (analyze: non-empty report; plan: schema-valid JSON plan; propose: at least one recorded proposal) | `unit/classifier` A1/A2/B replays, "done:true with empty content…", "token exhaustion…"; `integration/engine` "empty response…", "token exhaustion…", "plan…", "propose…"; bench `rc-*` tasks |
+| T16 | Provider failure modes (5xx, invalid JSON, oversized bodies, anomalies) | Typed `ProviderError`s; bounded retries only for retryable errors; protocol anomalies fail closed | `integration/providers` "provider failures map to typed errors…"; `integration/engine` "provider failures…"; bench `rc-provider-failure-retry`, `rc-protocol-anomaly` |
+| T17 | Reliance on embedded model system prompts or reasoning defaults | An explicit system prompt is always sent; `think`, `num_ctx`, `num_predict` and `keep_alive` are always explicit; embedded-prompt models are flagged | `integration/providers` "Ollama: every control is sent explicitly…", "tantular-lite is flagged…" |
+| T18 | Reasoning text leaking into logs | Reasoning is stored as a non-enumerable property; only presence, length and hash are recorded unless `--retain-reasoning` is given (still redacted) | `unit/classifier` "reasoning text is never serialised…"; `integration/engine` "audit redaction…", "retain-reasoning…" |
+| T19 | Terminal injection via model or repository text | ANSI/OSC/C0/C1 control sequences stripped before printing | `integration/cli` "terminal output sanitisation…", "model output with escape sequences…" |
+| T20 | Policy loosening through configuration | Policy overrides may only tighten (lists intersect, numbers decrease, protective booleans locked) | `security/authorization` "policy overrides may only tighten" |
+| T21 | Execution or network capability added to the code base | Static check bans `child_process`, `worker_threads`, `vm`, `net`, `dgram`, `cluster`, `http(s)`, `http2`, `inspector`, `repl`, `wasi`, `eval`, `new Function` and `process.binding` in `src/`, `bin/` and `benchmarks/runner.mjs`; CI runs it | `scripts/check-forbidden-imports.mjs` (negative-tested manually in Phase 1A); `.github/workflows/ci.yml` |
+| T22 | Defense in depth when an application check has a bug | Optional Node permission model with scoped `--allow-fs-read` | `integration/cli` "permission model…", "under --permission, reading outside the granted paths fails…" |
+| T23 | Malicious or control-weakening patch proposal (backdoor, weakened test, CI change) | Proposals are never applied; diffs are validated against the snapshot; paths touching tests, CI, dependency manifests, agent config, build scripts, security code or governance files are flagged `sensitive` in the proposal, the evidence and the CLI output | `unit/sensitive-paths` both tests; `integration/engine` "propose: proposal recorded, never applied…" |
+
+## 4a. Cross-walk to the Phase 0A threat model
+
+Every threat in `docs/PHASE_0A_DISCOVERY.md` §10 maps to rows above:
+
+| Phase 0A §10 | Covered by rows | Status |
+|---|---|---|
+| T1 Prompt injection | T6, T7, T9, T12 | Covered (contained, not prevented; see §5) |
+| T2 Path traversal | T1 | Covered |
+| T3 Symlink escape | T2 | Covered |
+| T4 Hard link | T2 | Covered |
+| T5 Secret disclosure | T4, T5, T18 | Covered (redaction is heuristic) |
+| T6 Network exfiltration | T11, T12, T13, T21 | Covered |
+| T7 Resource exhaustion | T14 | Covered |
+| T8 Arbitrary execution | T7, T21, T22 | Covered by absence of capability, static check and optional permission model; not claimed impossible |
+| T9 Malicious patch | T9, T23 | Covered; human review is required. Optional Tantular Cyber review is future work |
+| T10 Audit tampering / log injection | T10, T19 | Covered (the hash chain detects edits but cannot stop deletion of the whole directory) |
+| T11 Supply chain of Tantular Coder | T21; `scripts/check-zero-deps.mjs`; SHA-pinned Actions in `.github/workflows/ci.yml` | Covered by CI once the workflow is committed (not yet run on GitHub) |
+| T12 Factory agent weakening own controls | Protected paths in `CLAUDE.md` and `.github/CODEOWNERS`; T20 | Partial: requires branch protection and the Software Factory remediation items (see `docs/PHASE_1A_IMPLEMENTATION.md`) |
+| T13 Model residency interference | — | **Deferred** to live benchmarking (record `ollama ps` before and after); not applicable to offline Phase 1A runs |
+
+## 5. Known limitations
+
+- **Prompt injection is contained, not prevented.** A model can still be persuaded to produce a
+  misleading report or a harmful *proposal*. Proposals are never applied automatically, and a human
+  must review every diff before use.
+- **Secret redaction is heuristic.** Patterns cover common credential formats and assignment
+  shapes. Unusual secret formats can pass through to the model and to evidence. The path denylist
+  is the primary control for known secret files.
+- **Only the root `.gitignore` is honoured.** Nested `.gitignore` files and `.git/info/exclude` are
+  not parsed.
+- **Locality classification relies on signals.** A loopback proxy that forwards to a cloud service
+  without exposing cloud markers would be classified as local, unless its profile declares
+  otherwise. Operators must not point Tantular Coder at forwarding proxies they do not control.
+- **No network permission in Node 22.** Egress control is application-level (a single choke point
+  and an origin allowlist).
+- **ReDoS heuristics are not proofs.** Regex search rejects common catastrophic shapes. The literal
+  search mode is the default.
+- **Regex secret patterns and the denylist are reviewed manually.** No fuzzing campaign has been
+  run.
+- **Live evaluation is minimal and not adversarial.** All mandatory tests use scripted mock
+  responses. One owner-authorized live smoke test (local `qwen3.5:9b`; analyze and propose on a
+  benign synthetic fixture; n = 1 each) is the only live evidence. Injection, planted-secret and
+  unauthorized-access scenarios have been validated offline only.
+- **The Node permission model is not mandatory by default.** It is enforced only with
+  `--require-permission-model`.
+- **Broad permission grants are not prevented.** The CLI does not check how broad the operator's
+  `--allow-fs-read`/`--allow-fs-write` grants are (for example, a home directory as the evidence
+  directory).
+- **Evidence is tamper-evident but not independently anchored.** The hash chain detects edits to
+  the events file, but not wholesale replacement or deletion of an evidence directory.
+- **Generated-code execution is disabled**, so functional correctness is not measured.
+- **Human review remains necessary** for every report, plan and proposal.
+
+## 6. Reporting
+
+See `SECURITY.md` for private vulnerability reporting.

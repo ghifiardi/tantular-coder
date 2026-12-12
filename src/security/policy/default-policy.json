@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "description": "Tantular Coder default security policy (Phase 1A). PROTECTED: changes require human review. Local overrides may only tighten this policy.",
+  "modes": {
+    "analyze": ["repo_summary", "list_files", "read_file", "search_code"],
+    "plan": ["repo_summary", "list_files", "read_file", "search_code"],
+    "propose": ["repo_summary", "list_files", "read_file", "search_code", "propose_patch"]
+  },
+  "workspace": {
+    "excludeIgnored": true,
+    "denyHardlinks": true,
+    "followSymlinks": false
+  },
+  "tools": {
+    "list_files": { "maxDepth": 6, "maxEntries": 2000 },
+    "read_file": { "maxBytes": 20000 },
+    "search_code": { "maxResults": 200, "maxQueryLength": 200, "maxFileBytes": 524288, "maxLineLength": 1000, "maxFiles": 5000 },
+    "propose_patch": { "maxEdits": 20, "maxFileBytes": 262144, "maxProposals": 10 }
+  },
+  "inference": {
+    "requireConsentForNonLocal": true,
+    "allowRedirects": false,
+    "maxResponseBytes": 8388608
+  },
+  "evidence": {
+    "retainReasoningDefault": false
+  }
+}

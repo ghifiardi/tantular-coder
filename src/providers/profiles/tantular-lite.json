@@ -1,0 +1,32 @@
+{
+  "id": "tantular-lite",
+  "provider": "ollama",
+  "model": "ghifidanukusumo/tantular:lite",
+  "declaredLocality": "local",
+  "status": "observed-phase-0a",
+  "capabilities": {
+    "nativeToolCalls": true,
+    "toolCallArgsFormat": "object",
+    "reasoning": {
+      "control": "ollama-think",
+      "levels": [
+        false,
+        true
+      ],
+      "defaultOn": true,
+      "historyPolicy": "strip"
+    },
+    "maxContextTokens": 262144,
+    "seed": true,
+    "systemPromptConflict": true,
+    "cloudBacked": false,
+    "decodingMode": "autoregressive"
+  },
+  "defaults": {
+    "contextTokens": 8192,
+    "maxOutputTokens": 1024,
+    "temperature": 0,
+    "keepAlive": "5m"
+  },
+  "notes": "Lightweight baseline. 4.7B Q4_K_M. Modelfile embeds a Tantular Office SYSTEM prompt and num_predict 8192; Phase 0A experiment A1 exhausted its budget on reasoning. Explicit system prompt and think=false required for coding (A2, n=1)."
+}

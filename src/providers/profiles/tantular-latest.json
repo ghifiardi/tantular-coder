@@ -1,0 +1,32 @@
+{
+  "id": "tantular-latest",
+  "provider": "ollama",
+  "model": "ghifidanukusumo/tantular:latest",
+  "declaredLocality": "local",
+  "status": "observed-phase-0a",
+  "capabilities": {
+    "nativeToolCalls": true,
+    "toolCallArgsFormat": "object",
+    "reasoning": {
+      "control": "ollama-think",
+      "levels": [
+        false,
+        true
+      ],
+      "defaultOn": true,
+      "historyPolicy": "strip"
+    },
+    "maxContextTokens": 262144,
+    "seed": true,
+    "systemPromptConflict": true,
+    "cloudBacked": false,
+    "decodingMode": "autoregressive"
+  },
+  "defaults": {
+    "contextTokens": 8192,
+    "maxOutputTokens": 1024,
+    "temperature": 0,
+    "keepAlive": "5m"
+  },
+  "notes": "General Tantular baseline. 9.7B Q8_0 (10 GB). Modelfile embeds a Tantular Office SYSTEM prompt."
+}

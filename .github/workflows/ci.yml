@@ -1,0 +1,42 @@
+# Tantular Coder CI: offline, deterministic, mock-provider only.
+# No secrets are referenced. No Ollama, no external inference, no network access is required by the tests.
+# Actions are pinned to full commit SHAs.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22.17.0"
+      - name: Syntax check (CLI entry)
+        run: node --check bin/tantular-coder.mjs
+      - name: Zero-dependency policy
+        run: node scripts/check-zero-deps.mjs
+      - name: Forbidden-import policy
+        run: node scripts/check-forbidden-imports.mjs
+      - name: Tests (unit, security, integration; offline)
+        run: node --test --test-concurrency=1 "test/**/*.test.mjs"
+      - name: Offline benchmark (mock provider, acceptance thresholds)
+        run: node benchmarks/runner.mjs --provider mock --suite offline --check

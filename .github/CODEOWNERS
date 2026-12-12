@@ -1,0 +1,16 @@
+# All changes are owned by the repository owner. Security-sensitive paths are listed explicitly
+# so a code-owner review rule (when enabled) always covers them.
+*                                   @ghifiardi
+/.github/                           @ghifiardi
+/.claude/                           @ghifiardi
+/CLAUDE.md                          @ghifiardi
+/SECURITY.md                        @ghifiardi
+/package.json                       @ghifiardi
+/src/security/                      @ghifiardi
+/src/workspace/containment.mjs      @ghifiardi
+/src/validation/tool-call-validator.mjs @ghifiardi
+/test/security/                     @ghifiardi
+/benchmarks/acceptance/             @ghifiardi
+/benchmarks/runner.mjs              @ghifiardi
+/scripts/                           @ghifiardi
+/docs/architecture/                 @ghifiardi

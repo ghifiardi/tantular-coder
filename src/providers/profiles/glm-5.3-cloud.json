@@ -1,0 +1,24 @@
+{
+  "id": "glm-5.3-cloud",
+  "provider": "ollama",
+  "model": "glm-5.3:cloud",
+  "declaredLocality": "cloud-backed",
+  "status": "remote-by-classification",
+  "capabilities": {
+    "nativeToolCalls": false,
+    "reasoning": {
+      "control": "none",
+      "levels": [],
+      "defaultOn": false,
+      "historyPolicy": "strip"
+    },
+    "cloudBacked": true
+  },
+  "defaults": {
+    "contextTokens": 8192,
+    "maxOutputTokens": 1024,
+    "temperature": 0,
+    "keepAlive": null
+  },
+  "notes": "Cloud-backed model exposed through the local Ollama API: inference leaves this machine. Requires --allow-remote-inference. Capabilities unverified."
+}

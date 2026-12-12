@@ -1,0 +1,32 @@
+{
+  "id": "factory-qwen3.5-9b-32k",
+  "provider": "ollama",
+  "model": "factory-qwen3.5-9b-32k:latest",
+  "declaredLocality": "local",
+  "status": "observed-phase-0a",
+  "capabilities": {
+    "nativeToolCalls": true,
+    "toolCallArgsFormat": "object",
+    "reasoning": {
+      "control": "ollama-think",
+      "levels": [
+        false,
+        true
+      ],
+      "defaultOn": true,
+      "historyPolicy": "strip"
+    },
+    "maxContextTokens": 262144,
+    "seed": true,
+    "systemPromptConflict": false,
+    "cloudBacked": false,
+    "decodingMode": "autoregressive"
+  },
+  "defaults": {
+    "contextTokens": 8192,
+    "maxOutputTokens": 1024,
+    "temperature": 0,
+    "keepAlive": "5m"
+  },
+  "notes": "Extended-context baseline (Modelfile num_ctx 32768). Changing num_ctx forces a reload; keep it fixed per run."
+}
