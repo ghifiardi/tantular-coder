@@ -1,7 +1,7 @@
 # Tantular Coder
 
 Tantular Coder is an **experimental**, local-first, security-first agentic software-engineering
-engine. In this baseline (Phase 1A, `0.1.0-phase1a`), a language model can *read* a repository
+engine. In this baseline (released as `v0.1.0-alpha`; development version `0.2.0-alpha.1`), a language model can *read* a repository
 through a small set of authorized tools. It then produces an analysis, a schema-validated
 implementation plan, or patch **proposals** for human review.
 
@@ -29,8 +29,35 @@ node bin/tantular-coder.mjs search --workspace <repo> --query <text> --no-eviden
 ```
 
 Model-assisted commands (`analyze`, `plan`, `propose`) need a provider. Local Ollama is the default.
-The procedure for a local live run under the Node permission model is in
-[`docs/guides/live-smoke.md`](docs/guides/live-smoke.md).
+
+**Secure by default (since `0.2.0-alpha.1`, breaking change).** `analyze`, `plan` and `propose` refuse
+to run unless Node is started with the permission model (`node --permission` and scoped
+`--allow-fs-read`/`--allow-fs-write` grants). This applies to every provider, including `mock`.
+`doctor` prints a confined command for the provider you describe:
+
+```sh
+node bin/tantular-coder.mjs doctor --workspace <repo> --evidence-dir <empty-existing-dir> \
+  --provider ollama --model <model>
+```
+
+The command is marked `ready_to_run` only when every prerequisite `doctor` can check offline is
+met: workspace, an existing empty evidence directory outside it, a complete provider configuration
+with a local endpoint, a valid goal and valid budgets. A `--policy-file`, budgets,
+`--request-timeout-ms` and `--reasoning` given to `doctor` are carried into the command. Options it
+does not represent, such as `--system-prompt-file` or consent flags, make it incomplete. Otherwise
+`doctor` prints a template and lists what is missing. It never contacts the provider and never adds `--allow-remote-inference`. Without
+`--evidence-dir`, the command grants the whole default evidence root, including earlier runs.
+Starting Node with the printed flags activates the permission model; `doctor` does not validate the
+grants Node actually receives (planned: H03).
+
+`--allow-unconfined` runs without the permission model. It is a **security exception**: it prints
+a warning, and once the run starts it is recorded in the evidence (in memory only with
+`--no-evidence-files`) and, when the run is sealed, in the manifest. Application-level controls stay
+enforced, but an unconfined run is **not** equivalent to a confined one. Confinement is enforced by
+the CLI. Programmatic callers of the engine are outside that boundary, and the engine records their
+confinement declaration without verifying it; see [`docs/SECURITY-MODEL.md`](docs/SECURITY-MODEL.md) §3.
+
+The procedure for a local live run is in [`docs/guides/live-smoke.md`](docs/guides/live-smoke.md).
 
 ## Checks
 

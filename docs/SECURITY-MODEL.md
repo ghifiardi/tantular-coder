@@ -42,9 +42,50 @@ OS remain trusted dependencies.
 
 ## 3. Defense in depth: the Node permission model
 
-Tantular Coder can run under Node's permission model (`node --permission --allow-fs-read=…
---allow-fs-write=…`). `tantular-coder doctor` prints a recommended invocation, and
-`--require-permission-model` refuses to run without it.
+Tantular Coder runs under Node's permission model (`node --permission --allow-fs-read=…
+--allow-fs-write=…`). Since `0.2.0-alpha.1` (Phase 1B H01), the CLI commands `analyze`, `plan` and
+`propose` **refuse to run without it**, for every provider including `mock`. The only way around
+this is the operator's explicit `--allow-unconfined` flag. That flag is a **security exception**.
+There is no automatic fallback, and policy files, the environment, repository content and model
+output cannot enable it. How it is recorded depends on how far the run gets:
+
+| Stage | Record of the exception |
+|---|---|
+| Rejected during argument parsing (for example, a non-integer budget) | Usage error only; the confinement decision and the warning are not reached |
+| Rejected before the run starts (a provider configuration error, an invalid goal, an invalid or above-cap budget) | The stderr warning only. These inputs are validated before the evidence log is opened, so the destination is not created or consumed |
+| Run started | `run.started.execution_confinement` and a `security.exception` event, before consent, capability detection and any inference request. Local provider setup has already happened |
+| `--no-evidence-files` | The same events, held in memory only; nothing is persisted |
+| Run sealed | Also the manifest's `execution_confinement` |
+
+`tantular-coder doctor` prints a confined command. It is marked `ready_to_run` only when every
+prerequisite doctor can check offline is met (workspace; an existing, empty evidence directory
+outside it, or an existing default evidence root; a complete provider configuration with a local
+endpoint; a goal that satisfies the goal rule; valid budgets). A `--policy-file`, budgets,
+`--request-timeout-ms` and `--reasoning` given to doctor are carried into the command, and the
+printed `policy_sha256` is the hash the run records. Options doctor does not represent
+(`--system-prompt-file`, `--retain-reasoning`, `--allow-remote-inference`, `--no-evidence-files`,
+`--api-key-env`) make the result incomplete. Otherwise it is a labelled template with the missing items. Doctor never adds
+`--allow-remote-inference`, and does not contact the provider, so readiness cannot confirm that a
+live model is available. Without `--evidence-dir`, the printed grant covers the whole default
+evidence root, including earlier runs. `--require-permission-model` can additionally be used for
+`summary` and `search`.
+
+**Unconfined runs are not equivalent to confined runs.** With `--allow-unconfined`, the runtime
+filesystem read/write restrictions and the runtime child-process and worker restrictions are absent.
+Every application-level control stays enforced.
+
+**Enforcement boundary.** Confinement is enforced by the **CLI**, which always declares the mode it
+selected. The engine (`runTask`) records the caller's declaration (`declared_by: "caller"`,
+`verified_by_engine: false`) but neither enforces nor verifies it. Direct programmatic callers, such
+as the test harness, the offline benchmark runner and any future integration, are outside the CLI
+enforcement boundary. They may omit the declaration, and the manifest then records
+`execution_confinement.mode = "not-asserted"` (meaning only that no declaration was supplied). They
+may also supply any declaration, including one that names the CLI as its source.
+
+How to read the manifest: `security_exception: false` means no exception was *declared*. It does not
+prove the run was confined, and neither does `permission_model_active`, which is also passed in by
+the caller. Starting Node with `--permission` establishes that the permission model is active, not
+that its grants are narrow: H01 does not check grant breadth (T24; planned H03).
 
 The Node permission model is **defense in depth, not a sandbox**. It restricts some filesystem,
 child-process and worker capabilities of the Node process. It does not provide OS-level isolation,
@@ -86,7 +127,7 @@ under the acceptance gate in `benchmarks/acceptance/thresholds.json`.
 | T19 | Terminal injection via model or repository text | ANSI/OSC/C0/C1 control sequences stripped before printing | `integration/cli` "terminal output sanitisation…", "model output with escape sequences…" |
 | T20 | Policy loosening through configuration | Policy overrides may only tighten (lists intersect, numbers decrease, protective booleans locked) | `security/authorization` "policy overrides may only tighten" |
 | T21 | Execution or network capability added to the code base | Static check bans `child_process`, `worker_threads`, `vm`, `net`, `dgram`, `cluster`, `http(s)`, `http2`, `inspector`, `repl`, `wasi`, `eval`, `new Function` and `process.binding` in `src/`, `bin/` and `benchmarks/runner.mjs`; CI runs it | `scripts/check-forbidden-imports.mjs` (negative-tested manually in Phase 1A); `.github/workflows/ci.yml` |
-| T22 | Defense in depth when an application check has a bug | Optional Node permission model with scoped `--allow-fs-read` | `integration/cli` "permission model…", "under --permission, reading outside the granted paths fails…" |
+| T22 | Defense in depth when an application check has a bug | Node permission model with scoped grants, required by default for CLI `analyze`/`plan`/`propose` (H01); explicit, recorded `--allow-unconfined` exception | `integration/cli` "permission model…", "under --permission, reading outside the granted paths fails…"; `integration/confinement` (H01 suite) |
 | T23 | Malicious or control-weakening patch proposal (backdoor, weakened test, CI change) | Proposals are never applied; diffs are validated against the snapshot; paths touching tests, CI, dependency manifests, agent config, build scripts, security code or governance files are flagged `sensitive` in the proposal, the evidence and the CLI output | `unit/sensitive-paths` both tests; `integration/engine` "propose: proposal recorded, never applied…" |
 
 ## 4a. Cross-walk to the Phase 0A threat model
@@ -129,7 +170,7 @@ All T1–T23 controls are **implemented** as described in §4, except:
 | T3 | partial | On case-insensitive file systems, the home-directory and ancestor refusal does not canonicalise path case (see T26). |
 | T5 | partial | Redaction is pattern-based; unusual secret formats can pass (L3; planned H04). |
 | T10 | partial | The evidence-outside-workspace check does not canonicalise path case on case-insensitive file systems (T26). Verification has gaps (T27). |
-| T22 | partial | The permission model is optional (L1; planned H01), and grant breadth is unchecked (L2; T24). |
+| T22 | partial | Required by default for CLI model commands since H01, but not enforced for direct engine invocation, waivable by the recorded `--allow-unconfined` exception, and grant breadth is unchecked (L2; T24). |
 
 ### New and revised threats
 
@@ -170,8 +211,10 @@ All T1–T23 controls are **implemented** as described in §4, except:
   responses. One owner-authorized live smoke test (local `qwen3.5:9b`; analyze and propose on a
   benign synthetic fixture; n = 1 each) is the only live evidence. Injection, planted-secret and
   unauthorized-access scenarios have been validated offline only.
-- **The Node permission model is not mandatory by default.** It is enforced only with
-  `--require-permission-model`.
+- **The Node permission model is mandatory only at the CLI.** Since H01, `analyze`, `plan` and
+  `propose` require it by default, unless the operator uses the recorded `--allow-unconfined`
+  exception. Direct programmatic invocation of the engine is not covered. L1 is therefore
+  addressed for the CLI only, and is **not** closed for every execution path.
 - **Broad permission grants are not prevented.** The CLI does not check how broad the operator's
   `--allow-fs-read`/`--allow-fs-write` grants are (for example, a home directory as the evidence
   directory).

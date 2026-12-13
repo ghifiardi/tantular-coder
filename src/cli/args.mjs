@@ -6,6 +6,9 @@ import { parseArgs } from 'node:util';
 
 export const COMMANDS = ['doctor', 'profiles', 'summary', 'search', 'analyze', 'plan', 'propose', 'verify-evidence', 'help'];
 
+/** Model-driven commands: confined by the Node permission model by default (Phase 1B H01). */
+export const MODEL_COMMANDS = Object.freeze(['analyze', 'plan', 'propose']);
+
 const OPTIONS = /** @type {const} */ ({
   workspace: { type: 'string', short: 'w' },
   goal: { type: 'string', short: 'g' },
@@ -29,6 +32,7 @@ const OPTIONS = /** @type {const} */ ({
   'system-prompt-file': { type: 'string' },
   'policy-file': { type: 'string' },
   'require-permission-model': { type: 'boolean' },
+  'allow-unconfined': { type: 'boolean' },
   query: { type: 'string', short: 'q' },
   regex: { type: 'boolean' },
   'case-sensitive': { type: 'boolean' },
@@ -55,6 +59,11 @@ export function parseCli(argv) {
   const v = parsed.values;
   if (v.reasoning !== undefined && !['auto', 'on', 'off'].includes(v.reasoning)) throw new UsageError('--reasoning must be auto, on or off');
   if (v.provider !== undefined && !['mock', 'ollama', 'openai-compatible'].includes(v.provider)) throw new UsageError('--provider must be mock, ollama or openai-compatible');
+  if (v['allow-unconfined'] && !v.help) {
+    // The unconfined exception is an explicit operator decision for model-driven commands only.
+    if (!MODEL_COMMANDS.includes(command)) throw new UsageError(`--allow-unconfined applies only to ${MODEL_COMMANDS.join(', ')}`);
+    if (v['require-permission-model']) throw new UsageError('--allow-unconfined conflicts with --require-permission-model');
+  }
   /** @param {string|undefined} s @param {string} name */
   const int = (s, name) => {
     if (s === undefined) return undefined;
@@ -78,7 +87,7 @@ export function parseCli(argv) {
   };
 }
 
-export const HELP = `Tantular Coder (Phase 1A) — read-only, security-first coding assistant
+export const HELP = `Tantular Coder (0.2.0-alpha.1) — read-only, security-first coding assistant
 
 Usage: tantular-coder <command> [options]
 
@@ -113,6 +122,20 @@ Evidence and security
   --system-prompt-file f  Replace the role text of the system prompt (security rules are always appended)
   --policy-file f         JSON policy override that may only TIGHTEN the default policy
   --require-permission-model  Refuse to run unless started with Node's --permission (defense in depth)
+  --allow-unconfined      SECURITY EXCEPTION: let analyze/plan/propose run without the Node permission
+                          model. Application-level controls stay enforced; the runtime filesystem,
+                          child-process and worker restrictions do not apply. Recorded in evidence once
+                          the run starts (in memory only with --no-evidence-files; in the manifest only
+                          when the run is sealed); an earlier setup failure leaves only the warning.
+
+Confinement (since 0.2.0-alpha.1)
+  analyze, plan and propose refuse to run unless Node was started with --permission, for every
+  provider including mock. "tantular-coder doctor --workspace <dir> --evidence-dir <empty dir>
+  --provider ... [--model m | --profile p | --mock-script f]" prints a confined command and marks it
+  ready_to_run only when every prerequisite it can check offline is met; otherwise it prints a
+  template and lists what is missing. A --policy-file, budgets, --request-timeout-ms and --reasoning
+  given to doctor are carried into the command. doctor never adds --allow-remote-inference. The permission
+  model is defense in depth, not a sandbox, and doctor does not validate the grants Node receives.
   --json                  Machine-readable output
 
 Tantular Coder never writes to the workspace, never runs commands and never applies patches.`;
