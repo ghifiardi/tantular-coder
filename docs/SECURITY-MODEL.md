@@ -1,7 +1,9 @@
-# Tantular Coder security model (Phase 1A)
+# Tantular Coder security model
 
 This document describes what Tantular Coder defends against, how each defense is enforced, and which
-automated test exercises it. It applies to version `0.1.0-phase1a`.
+automated test exercises it. It applies to release `v0.1.0-alpha` (package version `0.1.0-phase1a`).
+§4b records the Phase 1B H00 threat-model refresh. Controls marked *planned* there are **not
+implemented**.
 
 > **Scope of claims.** Passing the tests below shows that the listed controls behave as specified on
 > the listed scenarios. It does **not** prove complete resistance to prompt injection, to a
@@ -102,10 +104,48 @@ Every threat in `docs/PHASE_0A_DISCOVERY.md` §10 maps to rows above:
 | T7 Resource exhaustion | T14 | Covered |
 | T8 Arbitrary execution | T7, T21, T22 | Covered by absence of capability, static check and optional permission model; not claimed impossible |
 | T9 Malicious patch | T9, T23 | Covered; human review is required. Optional Tantular Cyber review is future work |
-| T10 Audit tampering / log injection | T10, T19 | Covered (the hash chain detects edits but cannot stop deletion of the whole directory) |
-| T11 Supply chain of Tantular Coder | T21; `scripts/check-zero-deps.mjs`; SHA-pinned Actions in `.github/workflows/ci.yml` | Covered by CI once the workflow is committed (not yet run on GitHub) |
-| T12 Factory agent weakening own controls | Protected paths in `CLAUDE.md` and `.github/CODEOWNERS`; T20 | Partial: requires branch protection and the Software Factory remediation items (see `docs/PHASE_1A_IMPLEMENTATION.md`) |
-| T13 Model residency interference | — | **Deferred** to live benchmarking (record `ollama ps` before and after); not applicable to offline Phase 1A runs |
+| T10 Audit tampering / log injection | T10, T19, T27, T28 | Partial: the hash chain detects edits to recorded events. Verification gaps (T27) and whole-run deletion or substitution (T28) are open; see §4b |
+| T11 Supply chain of Tantular Coder | T21, T31; `scripts/check-zero-deps.mjs`; SHA-pinned Actions in `.github/workflows/ci.yml` | Covered: CI runs on GitHub for every pull request and every push to `main`, and is required by the `main` ruleset |
+| T12 Factory agent weakening own controls | Protected paths in `CLAUDE.md` and `.github/CODEOWNERS`; T20, T30, T34 | Partial: a `main` ruleset now requires pull requests and CI. Agent identity separation (SF-G00), independent review and the Software Factory remediation remain open |
+| T13 Model residency interference | T32 | **Accepted** for offline runs; measured during live profiling (Phase 1B H11) |
+
+
+## 4b. Phase 1B H00 threat-model refresh
+
+This section records the H00 refresh of the threat model. Status values:
+
+- **implemented**: enforced and covered by a test;
+- **partial**: some aspects are enforced, with an open gap that is stated;
+- **planned (Hxx)**: not implemented; scheduled in `docs/PHASE_1B_SECURITY_HARDENING_PLAN.md`;
+- **open**: not implemented, and not yet scheduled in code (for example, it depends on governance);
+- **accepted**: a residual risk the owner accepts, with the reason stated.
+
+### Status of T1–T23 (exceptions only)
+
+All T1–T23 controls are **implemented** as described in §4, except:
+
+| # | Status | Reason |
+|---|---|---|
+| T3 | partial | On case-insensitive file systems, the home-directory and ancestor refusal does not canonicalise path case (see T26). |
+| T5 | partial | Redaction is pattern-based; unusual secret formats can pass (L3; planned H04). |
+| T10 | partial | The evidence-outside-workspace check does not canonicalise path case on case-insensitive file systems (T26). Verification has gaps (T27). |
+| T22 | partial | The permission model is optional (L1; planned H01), and grant breadth is unchecked (L2; T24). |
+
+### New and revised threats
+
+| # | Threat | Current state | Status | Planned control (milestone) | Tests |
+|---|---|---|---|---|---|
+| T24 | Over-broad, unrelated or unexpected permission grants at launch, including grants supplied through `NODE_OPTIONS` and wildcard grants | Grants are not inspected | planned (H03) | Launch-configuration validation, plus selected permission probes. Complete verification of effective runtime permissions is **not** claimed | planned: H03 grant matrix |
+| T25 | Unsafe evidence location: filesystem root, home directory, ancestors, a pre-populated directory, a symlinked or group- or world-writable parent | Only "outside the workspace" is checked. An existing non-empty directory is accepted | planned (H02) | Evidence-location rules with explicit refusal rule IDs | planned: evidence-location tests |
+| T26 | Path identity on case-insensitive file systems for operator-supplied paths (workspace root, evidence directory) | Operator-supplied paths are compared without case canonicalisation. On case-insensitive file systems this weakens the home-directory refusal (T3) and the evidence-outside-workspace check (T10). Precondition: an operator-supplied path. Not reachable by model output or repository content | open | Canonical path identity (case-canonical resolution, or device and inode identity) in the CLI and in containment (planned with H02; containment is a protected path) | planned: case-variant regression tests on macOS CI |
+| T27 | Evidence verification completeness | Verification does not require a complete, sealed run record and does not bind every manifest field, so some removals and manifest edits are not detected. Precondition: write access to the evidence directory | planned (H06) | Require a sealed final event and a manifest; bind the manifest digest into the chain and signature | `unit/evidence` (current coverage); planned: completeness tests |
+| T28 | Deletion or substitution of a whole run | Not detected | planned (H06) | Signing and a separate local run ledger, both within the local trust boundary. Independent commitment outside that boundary is separately authorized. Without that commitment, the risk stays residual | planned: deletion and substitution tests |
+| T29 | Misleading but well-formed model output (a plausible but wrong report, plan or proposal) | Proposals are never applied; plans are checked structurally; human review is required | accepted | Human review is the control. H07 and H10 measure the rate on live models | none by design |
+| T30 | Agents acting with a human maintainer's credentials | Rulesets apply to every identity, but GitHub cannot tell an agent from the maintainer whose credentials it uses | open | SF-G00: dedicated agent identities without administrative authority or ruleset bypass | n/a (governance) |
+| T31 | CI supply chain: compromised or deprecated Actions, token scope | Actions are pinned to verified full commit SHAs. The workflow token is read-only. Credentials are not persisted, and nothing is cached. A repository-level SHA-pinning requirement is not enabled | partial | Optional repository setting, as an owner decision | `.github/workflows/ci.yml` |
+| T32 | Shared local inference side effects (model residency, cache reuse, memory contention) | Live procedures record residency and never unload models | accepted | Measurement during H11 | none offline |
+| T33 | Excess data sent to the provider, and over-retention of evidence | No provider byte budget; one evidence level | planned (H05) | Provider byte budget, a minimal evidence level and retention guidance | planned: H05 tests |
+| T34 | Changes to protected paths without independent review | Pull requests, required CI and conversation resolution are enforced. Approvals are 0 while there is a single maintainer. CODEOWNERS is advisory | partial | Required approval and code-owner review once an independent reviewer identity exists (SF-G00) | n/a (governance) |
 
 ## 5. Known limitations
 
@@ -137,6 +177,12 @@ Every threat in `docs/PHASE_0A_DISCOVERY.md` §10 maps to rows above:
   directory).
 - **Evidence is tamper-evident but not independently anchored.** The hash chain detects edits to
   the events file, but not wholesale replacement or deletion of an evidence directory.
+- **Path case is not canonicalised.** On case-insensitive file systems, such as the macOS default,
+  the home-directory refusal and the evidence-outside-workspace check are weaker than documented
+  (T26; planned with H02). Mitigation until then: supply workspace and evidence paths exactly as
+  they exist on disk.
+- **Evidence verification is incomplete.** It does not require a complete, sealed run record, and
+  does not bind every manifest field (T27; planned H06).
 - **Generated-code execution is disabled**, so functional correctness is not measured.
 - **Human review remains necessary** for every report, plan and proposal.
 
