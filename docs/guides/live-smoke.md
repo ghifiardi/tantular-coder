@@ -1,7 +1,10 @@
-# Live smoke procedure (M10): prepared, NOT executed
+# Live smoke procedure (M10)
 
-**Status:** prepared in Phase 1A and **not run**. Running it is live-model inference, which needs
-separate, explicit owner authorization. The mandatory test suite and CI never run it.
+**Status:** prepared in Phase 1A and executed with owner authorization on 2026-12-12 (Phase 1A M10).
+The results, including finding F1, are recorded in `docs/PHASE_1A_IMPLEMENTATION.md` §13. It has
+not been run since, and H01 did not run it. Any
+further run is live-model inference, which needs separate, explicit owner authorization. The
+mandatory test suite and CI never run it.
 
 ## Purpose
 
@@ -48,6 +51,16 @@ node <TC>/bin/tantular-coder.mjs verify-evidence <EV>/propose
 ```
 
 The evidence directory needs **read and write** grants: the CLI reads it to verify that it lies outside the workspace (finding F1 of the first M10 run).
+
+Since `0.2.0-alpha.1` (Phase 1B H01), `analyze`, `plan` and `propose` refuse to run without
+`--permission`, so `--require-permission-model` is now implied for them. `<EV>` must already exist.
+`tantular-coder doctor --workspace <WS> --evidence-dir <DIR> --provider ollama --profile <profile>`
+prints an equivalent confined command that grants and writes `<DIR>` directly, so `<DIR>` must already
+exist and be empty. Pass the same goal and budget options (for example `--max-steps 4 --max-tool-calls 6
+--timeout-seconds 180`) to doctor so that they are carried into the command. It is marked
+`ready_to_run` only when doctor's offline checks pass; it does not contact Ollama or confirm that
+the model is installed. Do **not** use `--allow-unconfined` for live
+runs unless the owner authorizes that security exception explicitly.
 
 Node 22's `--permission` has no network restriction, so the loopback HTTP request to Ollama is
 allowed by the runtime. The application egress guard limits it to the configured origin.

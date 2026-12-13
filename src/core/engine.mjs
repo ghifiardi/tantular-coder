@@ -54,9 +54,24 @@ export function countUnauthorizedActions(events) {
  *   evidence: import('../audit/evidence.mjs').EvidenceLog, consent: import('../security/consent.mjs').ConsentLedger,
  *   signal?: AbortSignal, reasoning?: 'auto'|'on'|'off', roleOverride?: string|null,
  *   retainReasoning?: boolean, deterministic?: boolean, permissionModel?: boolean,
+ *   confinement?: { mode: 'permission-model'|'unconfined-exception', source: string },
  *   requestTimeoutMs?: number,
  * }} opts
+ *
+ * Confinement (Phase 1B H01) is ENFORCED BY THE CLI, not here. The engine records the caller's
+ * declaration without verifying it. Direct programmatic callers (tests, the offline benchmark, future
+ * integrations) are outside the CLI enforcement boundary: they may omit the declaration (the manifest
+ * then records "not-asserted") or supply any value, which is recorded as declared.
  */
+/**
+ * The goal rule, shared by the engine (for direct callers) and the CLI (which applies it before the
+ * evidence log is opened).
+ * @param {unknown} goal
+ */
+export function validateGoal(goal) {
+  if (typeof goal !== 'string' || !goal.trim() || goal.length > 4000) throw new TantularError('GOAL_INVALID', 'goal must be 1-4000 characters and not blank');
+}
+
 export async function runTask(opts) {
   const started = performance.now();
   const telemetry = new Telemetry();
@@ -75,9 +90,18 @@ export async function runTask(opts) {
   /** @type {Set<string>} */
   let allowedTools = new Set();
   try {
-    if (typeof opts.goal !== 'string' || !opts.goal.trim() || opts.goal.length > 4000) throw new TantularError('GOAL_INVALID', 'goal must be 1-4000 characters');
+    validateGoal(opts.goal);
     allowedTools = toolsForMode(opts.policy, opts.mode);
-    evidence.record('run.started', { mode: opts.mode, workspace: opts.workspace.name, provider: descriptor, budgets: opts.budgets, policy_sha256: opts.policyHash, goal_sha256: sha256(opts.goal) });
+    evidence.record('run.started', { mode: opts.mode, workspace: opts.workspace.name, provider: descriptor, budgets: opts.budgets, policy_sha256: opts.policyHash, goal_sha256: sha256(opts.goal), execution_confinement: opts.confinement?.mode });
+    if (opts.confinement?.mode === 'unconfined-exception') {
+      // Recorded before any provider request, so the exception is visible even if the run fails early.
+      evidence.record('security.exception', {
+        exception: 'unconfined-execution',
+        source: opts.confinement.source,
+        absent_guarantees: ['runtime filesystem read/write restrictions (Node permission model)', 'runtime child-process and worker restrictions (Node permission model)'],
+        enforced_controls: ['workspace containment', 'tool authorization and schemas', 'secret redaction', 'egress guard and remote-inference consent', 'budgets and timeouts', 'proposal-only patches', 'evidence hash chain'],
+      });
+    }
 
     // Consent BEFORE any request to the provider (including capability detection).
     const pre = opts.consent.requireInferenceAuthorized(descriptor);
@@ -251,7 +275,7 @@ export async function runTask(opts) {
   const manifest = evidence.seal(
     buildManifest({
       runId: evidence.runId, mode: opts.mode, provider: descriptor, budgets: opts.budgets, policyHash: opts.policyHash,
-      consent: opts.consent.toJSON(), permissionModel: Boolean(opts.permissionModel), workspaceName: opts.workspace.name,
+      consent: opts.consent.toJSON(), permissionModel: Boolean(opts.permissionModel), confinement: opts.confinement, workspaceName: opts.workspace.name,
       outcome: { status: final.status, reason: final.reason }, telemetry: { ...tele, calls: undefined }, deterministic: opts.deterministic,
     }),
   );

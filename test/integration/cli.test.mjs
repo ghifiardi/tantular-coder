@@ -29,7 +29,8 @@ test('help, unknown commands and unknown flags', () => {
   assert.equal(cli(['help']).code, 0);
   assert.equal(cli(['frobnicate']).code, 2);
   assert.equal(cli(['summary', '--unknown-flag']).code, 2);
-  const overCap = cli(['analyze', '--max-steps', '50', '--goal', 'x', '--provider', 'mock', '--no-evidence-files']);
+  // These tests run without the Node permission model and therefore use the explicit H01 exception.
+  const overCap = cli(['analyze', '--max-steps', '50', '--goal', 'x', '--provider', 'mock', '--no-evidence-files', '--allow-unconfined']);
   assert.equal(overCap.code, 2); // above the hard cap → refused as a usage error, never clamped
   assert.match(overCap.stderr, /BUDGET_ABOVE_CAP/);
 });
@@ -58,7 +59,7 @@ test('propose via CLI with the mock provider: diff printed, evidence verifies, w
       { response: { toolCalls: [{ name: 'propose_patch', arguments: { path: 'src/math.js', rationale: 'fix', edits: [{ find: 'a - b', replace: 'a + b' }] } }] } },
       { response: { content: 'Changed subtraction to addition.' } },
     ]);
-    const r = cli(['propose', '--workspace', w.root, '--goal', 'fix add', '--provider', 'mock', '--mock-script', script, '--evidence-dir', ev]);
+    const r = cli(['propose', '--workspace', w.root, '--goal', 'fix add', '--provider', 'mock', '--mock-script', script, '--evidence-dir', ev, '--allow-unconfined']);
     assert.equal(r.code, 0, r.stderr);
     assert.match(r.stdout, /status: completed/);
     assert.match(r.stdout, /NOT applied/);
@@ -75,7 +76,7 @@ test('propose via CLI with the mock provider: diff printed, evidence verifies, w
 test('evidence directory inside the workspace is refused', () => {
   const w = makeWorkspace({ 'a.js': 'x' });
   try {
-    const r = cli(['analyze', '--workspace', w.root, '--goal', 'x', '--provider', 'mock', '--evidence-dir', path.join(w.root, 'evidence')]);
+    const r = cli(['analyze', '--workspace', w.root, '--goal', 'x', '--provider', 'mock', '--evidence-dir', path.join(w.root, 'evidence'), '--allow-unconfined']);
     assert.equal(r.code, 2);
     assert.match(r.stderr, /outside the workspace/);
   } finally {
@@ -90,7 +91,7 @@ test('cloud-backed Ollama model without --allow-remote-inference: refused, zero 
     const r = await new Promise((resolve) => {
       // async spawn so the in-process loopback server can respond if (wrongly) contacted
       import('node:child_process').then(({ spawn }) => {
-        const p = spawn(process.execPath, [BIN, 'analyze', '--workspace', w.root, '--goal', 'x', '--provider', 'ollama', '--model', 'glm-5.3:cloud', '--base-url', srv.url, '--no-evidence-files']);
+        const p = spawn(process.execPath, [BIN, 'analyze', '--workspace', w.root, '--goal', 'x', '--provider', 'ollama', '--model', 'glm-5.3:cloud', '--base-url', srv.url, '--no-evidence-files', '--allow-unconfined']);
         let out = '';
         p.stdout.on('data', (d) => (out += d));
         p.on('close', (code) => resolve({ code, out }));
@@ -158,7 +159,7 @@ test('model output with escape sequences is sanitised end to end', () => {
   const w = makeWorkspace({ 'a.js': 'x' });
   try {
     const script = scriptFile(w.base, [{ response: { content: 'Report\u001b]0;title-hijack\u0007 \u001b[2Jdone' } }]);
-    const r = cli(['analyze', '--workspace', w.root, '--goal', 'x', '--provider', 'mock', '--mock-script', script, '--no-evidence-files']);
+    const r = cli(['analyze', '--workspace', w.root, '--goal', 'x', '--provider', 'mock', '--mock-script', script, '--no-evidence-files', '--allow-unconfined']);
     assert.equal(r.code, 0);
     assert.ok(!r.stdout.includes('\u001b'));
     assert.match(r.stdout, /Report done/);
