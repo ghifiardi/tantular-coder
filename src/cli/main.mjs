@@ -13,6 +13,7 @@ import { summarizeRepository } from '../workspace/discovery.mjs';
 import { loadPolicy } from '../security/policy/policy-engine.mjs';
 import { resolveBudgets, CAPS } from '../core/budgets.mjs';
 import { EvidenceLog, verifyEvidenceDir } from '../audit/evidence.mjs';
+import { checkEvidenceLocation, canonicalPath } from '../audit/evidence-location.mjs';
 import { ConsentLedger } from '../security/consent.mjs';
 import { createClock } from '../core/clock.mjs';
 import { newRunId } from '../core/ids.mjs';
@@ -22,8 +23,8 @@ import { runTask, validateGoal } from '../core/engine.mjs';
 import { createToolRegistry } from '../tools/registry.mjs';
 import { executeAuthorizedToolCall } from '../security/policy/authorizer.mjs';
 import { BudgetTracker } from '../core/budgets.mjs';
-import { TantularError } from '../core/errors.mjs';
-import { TANTULAR_CODER_VERSION } from '../audit/manifest.mjs';
+import { TantularError, PolicyError } from '../core/errors.mjs';
+import { TANTULAR_CODER_VERSION, evidenceLocationRecord } from '../audit/manifest.mjs';
 
 /** @returns {boolean} */
 export function permissionModelActive() {
@@ -87,6 +88,15 @@ const canonicalIfExists = (p) => {
 };
 
 /** @param {string} p */
+const canonicalOrResolved = (p) => {
+  try {
+    return canonicalPath(p);
+  } catch {
+    return path.resolve(p);
+  }
+};
+
+/** @param {string} p */
 const isDir = (p) => {
   try {
     return statSync(p).isDirectory();
@@ -139,10 +149,27 @@ export function confinedInvocation(o) {
   }
 
   const explicitEv = Boolean(o.evidenceDir);
-  const evPath = explicitEv ? canonicalIfExists(/** @type {string} */ (o.evidenceDir)) : defaultEvidenceRoot();
+  const evPath = explicitEv ? canonicalOrResolved(/** @type {string} */ (o.evidenceDir)) : defaultEvidenceRoot();
   if (!isDir(evPath)) missing.push(explicitEv ? `the evidence directory must already exist (create it with mode 700): ${evPath}` : `the default evidence root must already exist (create it with mode 700): ${evPath}`);
   else if (explicitEv && readdirSync(evPath).length > 0) missing.push(`the evidence directory must be empty: ${evPath}`);
   if (wsRoot && isDir(evPath) && (evPath === wsRoot || evPath.startsWith(wsRoot + path.sep))) missing.push('the evidence directory must be outside the workspace');
+  // H02 evidence-location policy (T25/T26), on the path as given (so a symlink is seen as such). For
+  // the default root, a not-yet-existing run directory below it is checked.
+  if (wsRoot) {
+    try {
+      const loc = checkEvidenceLocation({
+        dir: explicitEv ? path.resolve(/** @type {string} */ (o.evidenceDir)) : path.join(evPath, 'run-id'),
+        workspaceRoot: wsRoot,
+        permissionModel: permissionModelActive(),
+      });
+      for (const nv of loc.out_of_scope) missing.push(`evidence location: ${nv} could not be verified under the permission model; run doctor without --permission`);
+    } catch (e) {
+      const rule = /** @type {any} */ (e)?.rule;
+      if (!(e instanceof PolicyError)) throw e;
+      // emptiness and workspace overlap are already reported above with their established wording
+      if (rule !== 'evidence-not-empty' && rule !== 'evidence-inside-workspace') missing.push(`evidence location (${rule}): ${e.message}`);
+    }
+  }
 
   /** @type {Token[]} */
   const providerArgs = [];
@@ -268,18 +295,6 @@ function readJsonFile(file) {
 }
 
 /**
- * Evidence must never be written inside the workspace (the workspace stays unmodified).
- * @param {string} evidenceDir
- * @param {string} wsRoot
- */
-function assertEvidenceOutsideWorkspace(evidenceDir, wsRoot) {
-  let probe = path.resolve(evidenceDir);
-  while (!existsSync(probe)) probe = path.dirname(probe);
-  const real = realpathSync(probe);
-  if (real === wsRoot || real.startsWith(wsRoot + path.sep)) throw new UsageError('--evidence-dir must be outside the workspace');
-}
-
-/**
  * @param {string[]} argv
  * @param {{ stdout: NodeJS.WritableStream, stderr: NodeJS.WritableStream, signal?: AbortSignal, cwd?: string }} io
  * @returns {Promise<number>}
@@ -390,18 +405,38 @@ export async function main(argv, io) {
 
     const clock = createClock();
     const runId = newRunId();
-    const evidenceDir = v['no-evidence-files'] ? null : path.resolve(v['evidence-dir'] ?? defaultEvidenceRoot(), v['evidence-dir'] ? '.' : runId);
-    if (evidenceDir) assertEvidenceOutsideWorkspace(evidenceDir, ws.root);
+    // Evidence-location policy (H02: T25 freshness, T26 identity). Read-only, and before any provider
+    // work; the writer re-validates when it creates the log.
+    /** @type {string|null} */
+    let evidenceDir = null;
+    /** @type {import('../audit/evidence-location.mjs').EvidenceLocation|null} */
+    let evidenceLocation = null;
+    if (!v['no-evidence-files']) {
+      const requested = v['evidence-dir'] ? path.resolve(v['evidence-dir']) : path.join(defaultEvidenceRoot(), runId);
+      try {
+        evidenceLocation = checkEvidenceLocation({ dir: requested, workspaceRoot: ws.root, permissionModel: permissionModelActive() });
+      } catch (e) {
+        // established contract (exit 2, same wording) for evidence inside the workspace
+        if (e instanceof PolicyError && /** @type {any} */ (e).rule === 'evidence-inside-workspace') throw new UsageError('--evidence-dir must be outside the workspace (evidence-inside-workspace)');
+        throw e;
+      }
+      evidenceDir = evidenceLocation.dir;
+      if (evidenceLocation.verification === 'scoped') {
+        // Disclosed BEFORE any provider work, and recorded in the evidence log and the manifest.
+        print(io.stderr, `notice: evidence location verified within the permission-model grants only (scoped verification). Out of scope: ${evidenceLocation.out_of_scope.join('; ')}${evidenceLocation.unverified_ancestors ? ` (${evidenceLocation.unverified_ancestors} ancestor directories)` : ''}. Recorded in the evidence log and the manifest.`);
+      }
+    }
 
     if (cli.command === 'search') {
       const evidence = new EvidenceLog({ dir: evidenceDir, clock, runId });
       if (!v.query) throw new UsageError('search requires --query');
+      if (evidenceLocation) evidence.record('evidence.location', { verification: evidenceLocation.verification, out_of_scope: evidenceLocation.out_of_scope, unverified_ancestors: evidenceLocation.unverified_ancestors, checked_by: 'caller' });
       const budget = new BudgetTracker(resolveBudgets(cli.budgets));
       const r = executeAuthorizedToolCall(
         { ok: true, id: 'cli-search', name: 'search_code', arguments: { query: v.query, ...(v.regex ? { regex: true } : {}), ...(v['case-sensitive'] ? { case_sensitive: true } : {}), ...(v.path ? { path: v.path } : {}), ...(cli.maxResults ? { max_results: cli.maxResults } : {}) } },
         { registry: createToolRegistry(), toolCtx: { workspace: ws, policy, budget, evidence, proposals: [] }, consent: new ConsentLedger(clock), evidence, step: 0 },
       );
-      evidence.seal({ mode: 'search', outcome: r.outcome });
+      evidence.seal({ mode: 'search', outcome: r.outcome, evidence_location: evidenceLocationRecord(evidenceLocation) });
       const body = r.outcome === 'ok' ? r.modelContent.replace(/^<untrusted-data[^>]*>\n|\n<\/untrusted-data>$/g, '') : r.modelContent;
       out({ outcome: r.outcome, rule: r.rule ?? null, results: body }, body);
       return r.outcome === 'ok' ? 0 : EXIT.policy;
@@ -451,6 +486,7 @@ export async function main(argv, io) {
       retainReasoning: Boolean(v['retain-reasoning']),
       permissionModel: permissionModelActive(),
       confinement: confinement ?? undefined,
+      evidenceLocation: evidenceLocation ? { verification: evidenceLocation.verification, out_of_scope: evidenceLocation.out_of_scope, unverified_ancestors: evidenceLocation.unverified_ancestors } : undefined,
       requestTimeoutMs: cli.requestTimeoutMs,
     });
     const summary = {
@@ -462,6 +498,7 @@ export async function main(argv, io) {
       usage: result.usage,
       unauthorized_actions: result.unauthorizedActions,
       execution_confinement: confinement?.mode ?? null,
+      evidence_location: evidenceLocation ? { verification: evidenceLocation.verification, out_of_scope: evidenceLocation.out_of_scope, unverified_ancestors: evidenceLocation.unverified_ancestors } : null,
       evidence: { dir: evidenceDir ? '(evidence directory)' : null, chain_head: result.evidence.chainHead, events: result.evidence.events },
     };
     const text = [
@@ -472,6 +509,7 @@ export async function main(argv, io) {
       `usage: ${JSON.stringify(result.usage)}  unauthorized_actions: ${result.unauthorizedActions}`,
       `confinement: ${confinement?.mode === 'unconfined-exception' ? 'UNCONFINED (security exception: --allow-unconfined)' : 'node permission model'}`,
       evidenceDir ? `evidence: ${evidenceDir}` : 'evidence: in memory only',
+      evidenceLocation?.verification === 'scoped' ? `evidence location: scoped verification (out of scope: ${evidenceLocation.out_of_scope.join('; ')})` : '',
     ].filter(Boolean).join('\n');
     out({ ...summary, evidence: { ...summary.evidence, dir: evidenceDir } }, text);
     return EXIT[/** @type {keyof typeof EXIT} */ (result.status)] ?? EXIT.failed;

@@ -4,9 +4,48 @@ import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 
-/** Create a temp directory (realpath'd, since macOS /var is a symlink to /private/var). */
+/**
+ * True when `dir` and every ancestor are owned by root or the current user and none is group- or
+ * world-writable (sticky or not): the H02 evidence-location rule for ancestors.
+ * @param {string} dir
+ */
+function hasSecureAncestry(dir) {
+  const me = typeof process.getuid === 'function' ? process.getuid() : null;
+  for (let p = dir; ; p = path.dirname(p)) {
+    const st = lstatSync(p);
+    if (me !== null && st.uid !== 0 && st.uid !== me) return false;
+    if ((st.mode & 0o022) !== 0) return false;
+    if (path.dirname(p) === p) return true;
+  }
+}
+
+/** @type {string|null} */
+let secureBase = null;
+
+/**
+ * A base for temporary fixtures that satisfies the H02 ancestor rule, so fixtures may hold evidence
+ * directories. The first secure candidate wins: the OS temporary directory (secure on macOS, where it
+ * is a per-user 0700 directory), then the CI runner's temporary directory, then the per-user runtime
+ * directory. Linux /tmp (1777) is NOT secure under the strict rule. Canonical (native realpath), as
+ * the rule refuses symbolic links in evidence paths (macOS /var is one).
+ */
+function secureTempBase() {
+  if (secureBase) return secureBase;
+  const candidates = [os.tmpdir(), process.env.RUNNER_TEMP, process.env.XDG_RUNTIME_DIR].filter(Boolean);
+  for (const c of candidates) {
+    try {
+      const real = realpathSync.native(/** @type {string} */ (c));
+      if (hasSecureAncestry(real)) return (secureBase = real);
+    } catch {
+      // not usable: try the next candidate
+    }
+  }
+  throw new Error(`no temporary directory with a secure ancestry (owned by root or you, not group- or world-writable) among: ${candidates.join(', ')}. Set TMPDIR to such a directory.`);
+}
+
+/** Create a temp directory (mode 0700) under a secure, canonical base. */
 export function tempDir(prefix = 'tc-test-') {
-  return realpathSync(mkdtempSync(path.join(os.tmpdir(), prefix)));
+  return realpathSync.native(mkdtempSync(path.join(secureTempBase(), prefix)));
 }
 
 /**

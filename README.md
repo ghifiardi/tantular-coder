@@ -57,6 +57,15 @@ enforced, but an unconfined run is **not** equivalent to a confined one. Confine
 the CLI. Programmatic callers of the engine are outside that boundary, and the engine records their
 confinement declaration without verifying it; see [`docs/SECURITY-MODEL.md`](docs/SECURITY-MODEL.md) §3.
 
+**Evidence location (since H02).** Evidence is written only to a new or empty directory that you
+own. It must not be inside or above the workspace, or your home directory or an ancestor of it.
+No part of its path may be a symbolic link, and no parent may be group- or world-writable, even
+with the sticky bit. Shared temporary directories therefore do not qualify (macOS `/tmp` is a
+symbolic link, Linux `/tmp` is world-writable); a directory under your home directory does. Give the path exactly as it exists on disk; case or Unicode variants are refused.
+A run never starts in a directory that already holds files: use a fresh `--evidence-dir` (or the
+default `~/.tantular-coder/runs/<run-id>`) for each run. Under `--permission`, parents outside your
+grants cannot be inspected: the run says so before it starts and records it in the evidence.
+
 The procedure for a local live run is in [`docs/guides/live-smoke.md`](docs/guides/live-smoke.md).
 
 ## Checks

@@ -55,6 +55,7 @@ export function countUnauthorizedActions(events) {
  *   signal?: AbortSignal, reasoning?: 'auto'|'on'|'off', roleOverride?: string|null,
  *   retainReasoning?: boolean, deterministic?: boolean, permissionModel?: boolean,
  *   confinement?: { mode: 'permission-model'|'unconfined-exception', source: string },
+ *   evidenceLocation?: { verification: 'full'|'scoped', out_of_scope: string[], unverified_ancestors: number },
  *   requestTimeoutMs?: number,
  * }} opts
  *
@@ -62,6 +63,9 @@ export function countUnauthorizedActions(events) {
  * declaration without verifying it. Direct programmatic callers (tests, the offline benchmark, future
  * integrations) are outside the CLI enforcement boundary: they may omit the declaration (the manifest
  * then records "not-asserted") or supply any value, which is recorded as declared.
+ *
+ * Evidence-location verification (Phase 1B H02) is likewise decided by the CLI. When supplied, its
+ * scope is recorded before any provider request (event `evidence.location`) and in the manifest.
  */
 /**
  * The goal rule, shared by the engine (for direct callers) and the CLI (which applies it before the
@@ -100,6 +104,15 @@ export async function runTask(opts) {
         source: opts.confinement.source,
         absent_guarantees: ['runtime filesystem read/write restrictions (Node permission model)', 'runtime child-process and worker restrictions (Node permission model)'],
         enforced_controls: ['workspace containment', 'tool authorization and schemas', 'secret redaction', 'egress guard and remote-inference consent', 'budgets and timeouts', 'proposal-only patches', 'evidence hash chain'],
+      });
+    }
+    if (opts.evidenceLocation) {
+      // Recorded before any provider request: what the caller verified about the evidence location.
+      evidence.record('evidence.location', {
+        verification: opts.evidenceLocation.verification,
+        out_of_scope: opts.evidenceLocation.out_of_scope,
+        unverified_ancestors: opts.evidenceLocation.unverified_ancestors,
+        checked_by: 'caller',
       });
     }
 
@@ -275,7 +288,7 @@ export async function runTask(opts) {
   const manifest = evidence.seal(
     buildManifest({
       runId: evidence.runId, mode: opts.mode, provider: descriptor, budgets: opts.budgets, policyHash: opts.policyHash,
-      consent: opts.consent.toJSON(), permissionModel: Boolean(opts.permissionModel), confinement: opts.confinement, workspaceName: opts.workspace.name,
+      consent: opts.consent.toJSON(), permissionModel: Boolean(opts.permissionModel), confinement: opts.confinement, evidenceLocation: opts.evidenceLocation, workspaceName: opts.workspace.name,
       outcome: { status: final.status, reason: final.reason }, telemetry: { ...tele, calls: undefined }, deterministic: opts.deterministic,
     }),
   );

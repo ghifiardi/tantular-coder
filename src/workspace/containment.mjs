@@ -13,6 +13,11 @@
  *  - files opened with O_NOFOLLOW and the opened descriptor's dev/ino compared with the checked
  *    path to narrow (not eliminate) check-to-use races.
  * Residual risk: a concurrently mutating, hostile local filesystem can still race these checks.
+ *
+ * Workspace-root identity (Phase 1B H02, T26): the root and the home directory are compared by
+ * on-disk identity: the native realpath (on-disk case and Unicode form of existing components) and,
+ * where metadata is readable, device and inode numbers. No case or Unicode folding is applied, so
+ * distinct directories on case-sensitive filesystems stay distinct.
  */
 import { lstatSync, realpathSync, readFileSync, openSync, fstatSync, readSync, closeSync, constants as FS } from 'node:fs';
 import os from 'node:os';
@@ -65,7 +70,7 @@ export class Workspace {
     if (typeof rootPath !== 'string' || !rootPath) throw new PolicyError('workspace-invalid', 'workspace path required');
     let root;
     try {
-      root = realpathSync(path.resolve(rootPath));
+      root = realpathSync.native(path.resolve(rootPath));
     } catch {
       throw new PolicyError('workspace-not-found', 'workspace does not exist');
     }
@@ -73,6 +78,9 @@ export class Workspace {
     const home = safeRealpath(os.homedir());
     if (root === path.parse(root).root) throw new PolicyError('workspace-too-broad', 'refusing the filesystem root as a workspace');
     if (home && (root === home || home.startsWith(root + path.sep))) {
+      throw new PolicyError('workspace-too-broad', 'refusing the home directory (or an ancestor) as a workspace');
+    }
+    if (home && isSameOrAncestorByIdentity(root, home)) {
       throw new PolicyError('workspace-too-broad', 'refusing the home directory (or an ancestor) as a workspace');
     }
     let ignoreText = '';
@@ -178,8 +186,33 @@ export class Workspace {
 /** @param {string} p */
 function safeRealpath(p) {
   try {
-    return realpathSync(p);
+    return realpathSync.native(p);
   } catch {
     return null;
+  }
+}
+
+/**
+ * True when `dir` is `target` or one of its ancestors, compared by device and inode. Metadata that
+ * cannot be read (for example outside the Node permission model's grants) is skipped: the
+ * canonical-path comparison above remains the primary check.
+ * @param {string} dir @param {string} target
+ */
+function isSameOrAncestorByIdentity(dir, target) {
+  let want;
+  try {
+    const st = lstatSync(dir);
+    want = `${st.dev}:${st.ino}`;
+  } catch {
+    return false;
+  }
+  for (let cur = target; ; cur = path.dirname(cur)) {
+    try {
+      const st = lstatSync(cur);
+      if (`${st.dev}:${st.ino}` === want) return true;
+    } catch {
+      /* unreadable or absent: no identity evidence */
+    }
+    if (path.dirname(cur) === cur) return false;
   }
 }
