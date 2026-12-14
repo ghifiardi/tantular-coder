@@ -38,6 +38,20 @@ jobs:
       - name: Forbidden-import policy
         run: node scripts/check-forbidden-imports.mjs
       - name: Tests (unit, security, integration; offline)
+        if: runner.os != 'Linux'
         run: node --test --test-concurrency=1 "test/**/*.test.mjs"
+      # Linux: the documented offline suite with TMPDIR, RUNNER_TEMP and XDG_RUNTIME_DIR unset, as on a
+      # standard Linux setup where only /tmp (1777) exists. The fixture helper must select its secure
+      # per-user fallback by itself. The source is printed by name only (no path).
+      - name: Fixture base selected with temporary-directory variables unset (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          env -u TMPDIR -u RUNNER_TEMP -u XDG_RUNTIME_DIR \
+            node --input-type=module -e "import { selectSecureTempBase } from './test/helpers/fs.mjs'; console.log('fixture base source: ' + selectSecureTempBase().source)"
+      - name: Tests (unit, security, integration; offline; temporary-directory variables unset)
+        if: runner.os == 'Linux'
+        run: |
+          env -u TMPDIR -u RUNNER_TEMP -u XDG_RUNTIME_DIR \
+            node --test --test-concurrency=1 'test/**/*.test.mjs'
       - name: Offline benchmark (mock provider, acceptance thresholds)
         run: node benchmarks/runner.mjs --provider mock --suite offline --check
