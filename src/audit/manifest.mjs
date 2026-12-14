@@ -4,11 +4,26 @@ import os from 'node:os';
 export const TANTULAR_CODER_VERSION = '0.2.0-alpha.1';
 
 /**
+ * The manifest's `evidence_location` record (Phase 1B H02), shared by every manifest writer (model
+ * commands and `search`) so the scope, count and caller attribution are identical. As reported by
+ * the caller (the CLI checks the location before any provider work). 'scoped': checks outside the
+ * permission-model grants were out of scope and are listed; they are not claimed as passed. No paths
+ * are recorded.
+ * @param {{ verification: string, out_of_scope: string[], unverified_ancestors: number }|null|undefined} loc
+ */
+export function evidenceLocationRecord(loc) {
+  return loc
+    ? { verification: loc.verification, out_of_scope: loc.out_of_scope, unverified_ancestors: loc.unverified_ancestors, declared_by: 'caller' }
+    : { verification: 'not-asserted', out_of_scope: [], unverified_ancestors: 0, declared_by: null };
+}
+
+/**
  * Build the run manifest (everything needed to reproduce or audit a run).
  * Paths are recorded only as names, never as absolute local paths.
  * @param {{ runId: string, mode: string, provider: object, budgets: object, policyHash: string,
  *           consent: object[], permissionModel: boolean, outcome?: object, telemetry?: object, workspaceName: string,
- *           deterministic?: boolean, confinement?: { mode: string, source: string } }} p
+ *           deterministic?: boolean, confinement?: { mode: string, source: string },
+ *           evidenceLocation?: { verification: string, out_of_scope: string[], unverified_ancestors: number } }} p
  */
 export function buildManifest(p) {
   return {
@@ -27,6 +42,7 @@ export function buildManifest(p) {
     execution_confinement: p.confinement
       ? { mode: p.confinement.mode, source: p.confinement.source, security_exception: p.confinement.mode === 'unconfined-exception', declared_by: 'caller', verified_by_engine: false }
       : { mode: 'not-asserted', source: 'no confinement declaration was supplied by the caller', security_exception: false, declared_by: null, verified_by_engine: false },
+    evidence_location: evidenceLocationRecord(p.evidenceLocation),
     workspace_name: p.workspaceName,
     provider: p.provider,
     budgets: p.budgets,

@@ -87,6 +87,28 @@ prove the run was confined, and neither does `permission_model_active`, which is
 the caller. Starting Node with `--permission` establishes that the permission model is active, not
 that its grants are narrow: H01 does not check grant breadth (T24; planned H03).
 
+**Evidence location (H02).** Before any provider work, the evidence directory must be new or empty
+and owned by the current user. It must not be the filesystem root, the home directory or its
+ancestors, the workspace or its ancestors, or inside the workspace. No component of its path may be
+a symbolic link (system links such as macOS `/tmp` included), and the path must be given in its
+on-disk (canonical) form. No ancestor may be group- or world-writable (the sticky bit is not an
+exception, so Linux `/tmp` is refused) or owned by a user other than root or the current user.
+Refusals carry rule IDs (`evidence-not-empty`, `evidence-symlink`, `evidence-not-canonical`,
+`evidence-insecure-parent`, `evidence-too-broad`, `evidence-not-owned`, `evidence-not-directory`,
+`evidence-unverifiable`); evidence inside the workspace remains a usage error.
+
+Every check is mandatory and fails closed, with one owner-approved exception: under the permission
+model, ancestors outside the grants cannot be inspected without widening the grants. Those ancestor
+checks are out of scope (**scoped verification**). Every ancestor that can be inspected is still
+checked, and the evidence directory and the directory it is created in are mandatory. Scoped
+verification is disclosed on stderr before any provider work and recorded in the evidence log
+(`evidence.location`) and the manifest (`evidence_location`). It is not reported as a pass.
+
+The evidence writer re-checks the directory and creates `events.jsonl` and `manifest.json`
+exclusively. Among cooperating writers in a stable directory, exactly one initializes a directory,
+and an existing log or manifest is never reused, truncated or overwritten. A process that
+substitutes files in the directory after initialization is not excluded.
+
 The Node permission model is **defense in depth, not a sandbox**. It restricts some filesystem,
 child-process and worker capabilities of the Node process. It does not provide OS-level isolation,
 and Node 22 has no network permission. Tantular Coder's application-level controls are always
@@ -167,9 +189,9 @@ All T1–T23 controls are **implemented** as described in §4, except:
 
 | # | Status | Reason |
 |---|---|---|
-| T3 | partial | On case-insensitive file systems, the home-directory and ancestor refusal does not canonicalise path case (see T26). |
+| T3 | partial | Since H02 the home-directory and ancestor refusal compares on-disk identity (T26). Pending independent review; the limits in §5 apply. |
 | T5 | partial | Redaction is pattern-based; unusual secret formats can pass (L3; planned H04). |
-| T10 | partial | The evidence-outside-workspace check does not canonicalise path case on case-insensitive file systems (T26). Verification has gaps (T27). |
+| T10 | partial | Since H02 the evidence location is checked by on-disk identity and evidence is only written to a fresh directory (T25, T26; pending independent review). Verification has gaps (T27). |
 | T22 | partial | Required by default for CLI model commands since H01, but not enforced for direct engine invocation, waivable by the recorded `--allow-unconfined` exception, and grant breadth is unchecked (L2; T24). |
 
 ### New and revised threats
@@ -177,8 +199,8 @@ All T1–T23 controls are **implemented** as described in §4, except:
 | # | Threat | Current state | Status | Planned control (milestone) | Tests |
 |---|---|---|---|---|---|
 | T24 | Over-broad, unrelated or unexpected permission grants at launch, including grants supplied through `NODE_OPTIONS` and wildcard grants | Grants are not inspected | planned (H03) | Launch-configuration validation, plus selected permission probes. Complete verification of effective runtime permissions is **not** claimed | planned: H03 grant matrix |
-| T25 | Unsafe evidence location: filesystem root, home directory, ancestors, a pre-populated directory, a symlinked or group- or world-writable parent | Only "outside the workspace" is checked. An existing non-empty directory is accepted | planned (H02) | Evidence-location rules with explicit refusal rule IDs | planned: evidence-location tests |
-| T26 | Path identity on case-insensitive file systems for operator-supplied paths (workspace root, evidence directory) | Operator-supplied paths are compared without case canonicalisation. On case-insensitive file systems this weakens the home-directory refusal (T3) and the evidence-outside-workspace check (T10). Precondition: an operator-supplied path. Not reachable by model output or repository content | open | Canonical path identity (case-canonical resolution, or device and inode identity) in the CLI and in containment (planned with H02; containment is a protected path) | planned: case-variant regression tests on macOS CI |
+| T25 | Unsafe evidence location: filesystem root, home directory, ancestors, a pre-populated directory, a symlinked or group- or world-writable parent | Implemented in H02, **pending independent review**: evidence-location rules with refusal rule IDs, mandatory and fail-closed, enforced before any provider work; no symbolic link anywhere in the path and no group- or world-writable ancestor, without exceptions. Under the permission model, ancestors outside the grants are out of scope (scoped verification, disclosed before work and recorded in evidence and manifest). The writer starts a log only in a new or empty, owned, non-symlinked directory and creates its files exclusively (cooperating writers). Point-in-time checks (TOCTOU) | partial | Independent review of H02; ancestor coverage inside confined runs depends on grant design (H03) | `security/evidence-location` lifecycle, scope and CLI tests |
+| T26 | Path identity on case-insensitive file systems for operator-supplied paths (workspace root, evidence directory) | Implemented in H02, **pending independent review**: on-disk identity from the native realpath plus device and inode comparison where metadata is readable, in the CLI evidence check and in workspace containment; no case or Unicode folding. Precondition was an operator-supplied path; not reachable by model output or repository content | partial | Independent review of H02. Residual: filesystems whose native realpath does not return the on-disk name (for example case-folding directories on Linux) rely on the device and inode comparison, which the permission model can block | `security/evidence-location` identity tests (case and Unicode cases run only where the test filesystem folds names; otherwise skipped with the reason) |
 | T27 | Evidence verification completeness | Verification does not require a complete, sealed run record and does not bind every manifest field, so some removals and manifest edits are not detected. Precondition: write access to the evidence directory | planned (H06) | Require a sealed final event and a manifest; bind the manifest digest into the chain and signature | `unit/evidence` (current coverage); planned: completeness tests |
 | T28 | Deletion or substitution of a whole run | Not detected | planned (H06) | Signing and a separate local run ledger, both within the local trust boundary. Independent commitment outside that boundary is separately authorized. Without that commitment, the risk stays residual | planned: deletion and substitution tests |
 | T29 | Misleading but well-formed model output (a plausible but wrong report, plan or proposal) | Proposals are never applied; plans are checked structurally; human review is required | accepted | Human review is the control. H07 and H10 measure the rate on live models | none by design |
@@ -220,10 +242,12 @@ All T1–T23 controls are **implemented** as described in §4, except:
   directory).
 - **Evidence is tamper-evident but not independently anchored.** The hash chain detects edits to
   the events file, but not wholesale replacement or deletion of an evidence directory.
-- **Path case is not canonicalised.** On case-insensitive file systems, such as the macOS default,
-  the home-directory refusal and the evidence-outside-workspace check are weaker than documented
-  (T26; planned with H02). Mitigation until then: supply workspace and evidence paths exactly as
-  they exist on disk.
+- **Path identity and evidence location are point-in-time checks (H02).** Workspace and evidence
+  paths are compared by on-disk identity, and evidence is written only to a fresh directory (T25,
+  T26). These checks cannot exclude a local attacker who changes the filesystem between the check
+  and the write, or who substitutes files in the evidence directory after a run has started. Under
+  the permission model, ancestors outside the grants are not inspected (scoped verification,
+  disclosed and recorded). Pending independent review.
 - **Evidence verification is incomplete.** It does not require a complete, sealed run record, and
   does not bind every manifest field (T27; planned H06).
 - **Generated-code execution is disabled**, so functional correctness is not measured.

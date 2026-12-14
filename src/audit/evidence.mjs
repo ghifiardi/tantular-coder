@@ -1,10 +1,24 @@
 // @ts-check
 import { createHash } from 'node:crypto';
-import { mkdirSync, writeFileSync, appendFileSync, readFileSync, existsSync, chmodSync } from 'node:fs';
+import { mkdirSync, writeFileSync, appendFileSync, readFileSync, existsSync, chmodSync, lstatSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { redactDeep } from '../security/redaction/redact.mjs';
+import { PolicyError } from '../core/errors.mjs';
 
 export const GENESIS = '0'.repeat(64);
+
+/**
+ * Create a file that must not exist yet (mode 0600). EEXIST becomes a PolicyError with `rule`.
+ * @param {string} file @param {string} content @param {string} rule @param {string} message
+ */
+function exclusiveWrite(file, content, rule, message) {
+  try {
+    writeFileSync(file, content, { mode: 0o600, flag: 'wx' });
+  } catch (e) {
+    if (/** @type {any} */ (e)?.code === 'EEXIST') throw new PolicyError(rule, message);
+    throw e;
+  }
+}
 
 /**
  * Canonical JSON (sorted keys) so hashes are stable.
@@ -36,6 +50,14 @@ function hashEvent(body) {
  * Append-only, hash-chained audit log. Every event's data is deep-redacted before it is hashed or
  * persisted, so secrets never reach evidence files. Optionally persisted as JSONL (mode 0600) in a
  * directory created with mode 0700.
+ *
+ * Freshness (Phase 1B H02, T25): a persisted log is only ever started in a NEW or EMPTY directory
+ * owned by the current user that is not a symbolic link, and `events.jsonl` and `manifest.json` are
+ * created exclusively. Scope of that guarantee: among cooperating writers (Tantular runs) in a stable
+ * directory, of two writers initializing the same directory exactly one succeeds, and no log or
+ * manifest found in the directory is reused, truncated or overwritten. Later events re-open the log
+ * by path for appending, so a process that substitutes files in the directory after initialization
+ * is NOT excluded. Location policy is decided earlier by `evidence-location.mjs`.
  */
 export class EvidenceLog {
   /**
@@ -51,10 +73,15 @@ export class EvidenceLog {
     this.sealed = false;
     if (this.dir) {
       mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+      const st = lstatSync(this.dir);
+      if (st.isSymbolicLink()) throw new PolicyError('evidence-symlink', 'the evidence directory is a symbolic link');
+      if (!st.isDirectory()) throw new PolicyError('evidence-not-directory', 'the evidence location is not a directory');
+      if (typeof process.getuid === 'function' && st.uid !== process.getuid()) throw new PolicyError('evidence-not-owned', 'the evidence directory is owned by another user');
+      if (readdirSync(this.dir).length > 0) throw new PolicyError('evidence-not-empty', 'the evidence directory is not empty; evidence of another run is never reused or modified');
       chmodSync(this.dir, 0o700);
       this.file = path.join(this.dir, 'events.jsonl');
-      if (existsSync(this.file)) throw new Error('evidence directory already contains events.jsonl; refusing to overwrite');
-      writeFileSync(this.file, '', { mode: 0o600 });
+      // Exclusive create: if another writer won the race since the emptiness check, this fails (EEXIST).
+      exclusiveWrite(this.file, '', 'evidence-not-empty', 'another writer created events.jsonl first; evidence of another run is never overwritten');
     }
   }
 
@@ -98,7 +125,7 @@ export class EvidenceLog {
     const final = this.record('run.sealed', { events: this.events.length + 1 });
     this.sealed = true;
     const full = redactDeep({ ...manifest, run_id: this.runId, chain_head: final.hash, event_count: this.events.length });
-    if (this.dir) writeFileSync(path.join(this.dir, 'manifest.json'), `${JSON.stringify(full, null, 2)}\n`, { mode: 0o600 });
+    if (this.dir) exclusiveWrite(path.join(this.dir, 'manifest.json'), `${JSON.stringify(full, null, 2)}\n`, 'evidence-manifest-exists', 'a manifest.json already exists; it is never overwritten');
     return full;
   }
 }
