@@ -16,6 +16,10 @@ const DENIED_NAMES = new Set([
   '.npmrc', '.pypirc', '.netrc', '_netrc', '.git-credentials', '.htpasswd', 'credentials', 'credentials.json',
   'service-account.json', 'id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519', 'known_hosts', 'authorized_keys',
   '.bash_history', '.zsh_history', 'settings.local.json',
+  // H04: further credential files (database, cloud CLI, registry, vault and app credential stores)
+  '.pgpass', 'pgpass.conf', '.my.cnf', '.s3cfg', '.boto', '.dockercfg', '.vault-token', '.terraformrc',
+  'terraform.rc', 'credentials.tfrc.json', 'application_default_credentials.json', 'credentials.yml.enc',
+  'wallet.dat', 'kubeconfig',
 ]);
 
 /** File-name regexes denied anywhere. */
@@ -23,7 +27,10 @@ const DENIED_NAME_PATTERNS = [
   { id: 'env-file', re: /^\.env(\..*)?$/ },
   { id: 'env-file', re: /^.*\.env$/ },
   { id: 'key-material', re: /\.(pem|key|p12|pfx|jks|keystore|p8|ppk|asc|gpg|kdbx)$/ },
-  { id: 'ssh-key', re: /^id_(rsa|dsa|ecdsa|ed25519)(\.pub)?$/ },
+  { id: 'ssh-key', re: /^id_(rsa|dsa|ecdsa|ed25519)(_sk)?(\.pub)?$/ },
+  { id: 'service-account', re: /^service[-_]?account.*\.json$/ },
+  { id: 'kubeconfig', re: /\.kubeconfig$/ },
+  { id: 'keychain', re: /\.(keychain|keychain-db)$/ },
   { id: 'terraform-state', re: /\.tfstate(\.backup)?$/ },
   { id: 'tfvars', re: /\.tfvars(\.json)?$/ },
 ];
