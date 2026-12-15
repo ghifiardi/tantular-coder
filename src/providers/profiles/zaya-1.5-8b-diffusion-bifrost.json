@@ -1,0 +1,30 @@
+{
+  "id": "zaya-1.5-8b-diffusion-bifrost",
+  "provider": "openai-compatible",
+  "model": "Zyphra/Zyphra/ZAYA1.5-8B-Diffusion",
+  "explicitSelectionOnly": true,
+  "pinModel": true,
+  "declaredLocality": "remote",
+  "requireRemoteLocality": true,
+  "status": "deployment-verified-partial",
+  "capabilities": {
+    "nativeToolCalls": true,
+    "toolCallArgsFormat": "json-string",
+    "reasoning": {
+      "control": "none",
+      "levels": [],
+      "defaultOn": false,
+      "historyPolicy": "strip"
+    },
+    "maxContextTokens": 8192,
+    "seed": false,
+    "decodingMode": "unknown"
+  },
+  "defaults": {
+    "contextTokens": 8192,
+    "maxOutputTokens": 1024,
+    "temperature": 0,
+    "keepAlive": null
+  },
+  "notes": "Deployment-specific: ZAYA1.5-8B-Diffusion served by vLLM behind a Bifrost gateway. Explicit opt-in only: selected with --profile, never by automatic model-ID matching. The profile pins the gateway model ID; another --model is refused. Always remote: --declare-local cannot change that, and --allow-remote-inference is required. The operator supplies --base-url and --api-key-env (sent as Authorization: Bearer); selecting the profile does NOT verify the endpoint, so the operator must point it at the verified deployment. VERIFIED on that deployment on 2026-12-16 (one probe and one confined propose run): structured tool calls with JSON-string arguments, and Bearer authentication on the completion route. NOT VERIFIED, inherited from the generic ZAYA profile as conservative defaults: maximum context (8192), output budget (1024), model revision, reasoning controls (none are sent, although the deployment returns reasoning text) and decoding mode. Use the generic zaya-1.5-8b-diffusion profile for any other endpoint. See docs/guides/zaya-bifrost.md."
+}

@@ -46,6 +46,15 @@ export function genericProfile(kind, model) {
 }
 
 /**
+ * Profile selection rules (optional profile fields, all default to false):
+ *  - `explicitSelectionOnly`: the profile is used only when named with --profile; it is never
+ *    selected by automatic model-ID matching.
+ *  - `pinModel`: the profile supplies the model. An omitted model, or one equal to the profile's
+ *    model, is accepted; any other value is refused here, before provider requests or evidence.
+ *  - `requireRemoteLocality`: the profile is always classified remote. An operator `declaredLocality`
+ *    (--declare-local) cannot downgrade it, so remote-inference consent stays required.
+ * A profile describes a model, not an endpoint: the base URL is always an operator input.
+ *
  * @param {{ kind: 'mock'|'ollama'|'openai-compatible', model?: string, profileId?: string, baseUrl?: string,
  *           apiKeyEnv?: string, declaredLocality?: string, mockScript?: any[], maxResponseBytes: number }} cfg
  * @returns {{ provider: import('./provider.mjs').Provider & { capabilities?: any }, profile: any }}
@@ -61,8 +70,11 @@ export function createProvider(cfg) {
     profile = profiles.get(cfg.profileId);
     if (!profile) throw new TantularError('PROFILE_UNKNOWN', `unknown profile ${cfg.profileId}`);
     if (profile.provider !== cfg.kind) throw new TantularError('PROFILE_MISMATCH', `profile ${cfg.profileId} is for provider ${profile.provider}`);
+    if (profile.pinModel === true && cfg.model !== undefined && cfg.model !== profile.model) {
+      throw new TantularError('PROFILE_MODEL_PINNED', `profile ${cfg.profileId} pins its model: omit --model or pass exactly ${profile.model}`);
+    }
   } else {
-    profile = [...profiles.values()].find((p) => p.provider === cfg.kind && p.model === cfg.model) ?? null;
+    profile = [...profiles.values()].find((p) => p.provider === cfg.kind && p.model === cfg.model && p.explicitSelectionOnly !== true) ?? null;
   }
   const model = cfg.model ?? profile?.model;
   if (!model) throw new TantularError('MODEL_REQUIRED', 'a model or profile is required');
@@ -72,8 +84,10 @@ export function createProvider(cfg) {
   classifyEndpoint(baseUrl); // validates scheme/credentials/forbidden destinations early
   const egress = new EgressGuard([baseUrl]);
   if (cfg.kind === 'ollama') return { provider: new OllamaProvider({ baseUrl, model, profile, egress, maxResponseBytes: cfg.maxResponseBytes }), profile };
+  // A profile that requires remote classification is never downgraded by an operator declaration.
+  const declaredLocality = profile.requireRemoteLocality === true ? 'remote' : cfg.declaredLocality;
   return {
-    provider: new OpenAICompatibleProvider({ baseUrl, model, profile, egress, maxResponseBytes: cfg.maxResponseBytes, apiKeyEnv: cfg.apiKeyEnv, declaredLocality: cfg.declaredLocality }),
+    provider: new OpenAICompatibleProvider({ baseUrl, model, profile, egress, maxResponseBytes: cfg.maxResponseBytes, apiKeyEnv: cfg.apiKeyEnv, declaredLocality }),
     profile,
   };
 }
