@@ -80,6 +80,8 @@ default `~/.tantular-coder/runs/<run-id>`) for each run. Under `--permission`, p
 grants cannot be inspected: the run says so before it starts and records it in the evidence.
 
 The procedure for a local live run is in [`docs/guides/live-smoke.md`](docs/guides/live-smoke.md).
+The deployment-specific ZAYA profile for a Bifrost gateway (remote inference) is described in
+[`docs/guides/zaya-bifrost.md`](docs/guides/zaya-bifrost.md).
 
 ## Checks
 
