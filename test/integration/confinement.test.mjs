@@ -50,8 +50,11 @@ function setup(script = finalReport) {
   const evRoot = tempDir('tc-h01-ev-');
   const scriptPath = path.join(w.base, 'script.json');
   writeFileSync(scriptPath, JSON.stringify(script));
-  const grants = ['--permission', `--allow-fs-read=${ROOT}`, `--allow-fs-read=${w.base}`, `--allow-fs-read=${evRoot}`, `--allow-fs-write=${evRoot}`];
-  return { w, evRoot, scriptPath, grants };
+  // H03: the exact expected grant set for an explicit evidence directory (installation, workspace,
+  // mock script, evidence directory), with the installation's grant last (doctor's order; see the
+  // Node 22.17 grant-order defect in src/security/permission-boundary.mjs)
+  const grantsFor = (ev) => ['--permission', `--allow-fs-read=${w.root}`, `--allow-fs-read=${scriptPath}`, `--allow-fs-read=${ev}`, `--allow-fs-write=${ev}`, `--allow-fs-read=${ROOT}`];
+  return { w, evRoot, scriptPath, grantsFor };
 }
 
 test('permission model absent: analyze, plan and propose with the mock provider are refused before any work', () => {
@@ -88,11 +91,22 @@ test('refusal happens before provider invocation: zero requests reach the endpoi
 });
 
 test('permission model active: confined run succeeds; evidence and manifest record permission-model confinement', () => {
-  const { w, evRoot, scriptPath, grants } = setup();
+  const { w, evRoot, scriptPath, grantsFor } = setup();
   try {
     const before = hashTree(w.root);
     const ev = path.join(evRoot, 'run');
-    const r = cli(['analyze', '--workspace', w.root, '--goal', 'x', '--provider', 'mock', '--mock-script', scriptPath, '--evidence-dir', ev, '--json'], grants);
+    const args = ['analyze', '--workspace', w.root, '--goal', 'x', '--provider', 'mock', '--mock-script', scriptPath, '--evidence-dir', ev, '--json'];
+    // H03 exact grant: a destination that does not exist yet cannot be created confined (its parent
+    // is not granted, so the H02 creation-directory check fails closed) -> refused, nothing created
+    const absent = cli(args, grantsFor(ev));
+    assert.equal(absent.code, 3, absent.stderr);
+    assert.match(absent.stderr, /POLICY_DENIED \(evidence-unverifiable\)/);
+    assert.equal(absent.stdout, '');
+    assert.equal(existsSync(ev), false);
+    assert.deepEqual(readdirSync(evRoot), []);
+    // created beforehand with mode 0700, as doctor requires, the same launch succeeds
+    mkdirSync(ev, { mode: 0o700 });
+    const r = cli(args, grantsFor(ev));
     assert.equal(r.code, 0, r.stderr);
     assert.ok(!r.stderr.includes('WARNING'));
     const out = JSON.parse(r.stdout);
@@ -178,11 +192,13 @@ test('the exception cannot be enabled by policy files, environment, repository c
 test('no automatic fallback: a confined run that hits a permission refusal fails closed', () => {
   const { w, evRoot, scriptPath } = setup();
   try {
-    // evidence root granted for write but not read: the run must fail, never retry unconfined
-    const flags = ['--permission', `--allow-fs-read=${ROOT}`, `--allow-fs-read=${w.base}`, `--allow-fs-write=${evRoot}`];
-    const r = cli(['propose', '--workspace', w.root, '--goal', 'x', '--provider', 'mock', '--mock-script', scriptPath, '--evidence-dir', path.join(evRoot, 'run')], flags);
+    // evidence directory granted for write but not read: the run must fail, never retry unconfined.
+    // H03 refuses this launch configuration before any work (the read grant is missing).
+    const ev = path.join(evRoot, 'run');
+    const flags = ['--permission', `--allow-fs-read=${w.root}`, `--allow-fs-read=${scriptPath}`, `--allow-fs-write=${ev}`, `--allow-fs-read=${ROOT}`];
+    const r = cli(['propose', '--workspace', w.root, '--goal', 'x', '--provider', 'mock', '--mock-script', scriptPath, '--evidence-dir', ev], flags);
     assert.equal(r.code, 3);
-    assert.match(r.stderr, /permission model refused/);
+    assert.match(r.stderr, /POLICY_DENIED \(permission-grant-missing\)/);
     assert.ok(!r.stderr.includes('WARNING'));
     assert.ok(!r.stdout.includes('status:'));
     assert.deepEqual(readdirSync(evRoot), []);
@@ -547,15 +563,24 @@ test('R2-B: doctor applies the CLI/engine goal rules; ready goals run unchanged,
 
 for (const mode of ['confined', 'exception']) {
   test(`R2-B/C (${mode}): invalid goals and budgets are rejected before the evidence log opens; the destination is reusable`, async () => {
-    const { w, evRoot, scriptPath, grants } = setup();
+    const { w, evRoot, scriptPath, grantsFor } = setup();
     const srv = await startServer((req, res) => sendJson(res, {}));
     try {
-      const nodeFlags = mode === 'confined' ? grants : [];
+      const nodeFlags = (ev) => (mode === 'confined' ? grantsFor(ev) : []);
       const extra = mode === 'exception' ? ['--allow-unconfined'] : [];
       const absent = path.join(evRoot, 'absent');
       const empty = path.join(evRoot, 'empty');
       mkdirSync(empty, { mode: 0o700 });
       const base = (ev) => ['analyze', '--workspace', w.root, '--evidence-dir', ev, '--provider', 'mock', '--mock-script', scriptPath, ...extra];
+      if (mode === 'confined') {
+        // H03 exact grant: an absent destination cannot be created confined -> refused, nothing
+        // created, no provider work; it is created beforehand (mode 0700), as doctor requires
+        const r = cli([...base(absent), '--goal=-x: describe', '--max-steps', '2'], nodeFlags(absent));
+        assert.equal(r.code, 3, r.stderr);
+        assert.match(r.stderr, /POLICY_DENIED \(evidence-unverifiable\)/);
+        assert.equal(existsSync(absent), false, 'absent destination stays absent');
+        mkdirSync(absent, { mode: 0o700 });
+      }
       const rejections = [
         { args: [], code: 2, msg: /analyze requires --goal/ },
         { args: ['--goal='], code: 5, msg: /GOAL_INVALID/ },
@@ -567,12 +592,13 @@ for (const mode of ['confined', 'exception']) {
       ];
       for (const rj of rejections) {
         for (const ev of [absent, empty]) {
-          const r = cli([...base(ev), ...rj.args], nodeFlags);
+          const r = cli([...base(ev), ...rj.args], nodeFlags(ev));
           assert.equal(r.code, rj.code, `${rj.args.join(' ').slice(0, 40)}: ${r.stderr}`);
           assert.match(r.stderr, rj.msg);
           if (mode === 'exception' && !rj.parseTime) assert.match(r.stderr, /^WARNING: SECURITY EXCEPTION/);
           if (rj.parseTime) assert.doesNotMatch(r.stderr, /WARNING: SECURITY EXCEPTION/);
-          assert.equal(existsSync(absent), false, 'absent destination stays absent');
+          if (mode === 'confined') assert.deepEqual(readdirSync(absent), [], 'destination pre-created for the confined run stays empty');
+          else assert.equal(existsSync(absent), false, 'absent destination stays absent');
           assert.deepEqual(readdirSync(empty), [], 'precreated destination stays empty');
         }
       }
@@ -582,7 +608,7 @@ for (const mode of ['confined', 'exception']) {
       assert.equal(srv.requests.length, 0);
       // corrected retries at the same destinations succeed
       for (const ev of [absent, empty]) {
-        const r = cli([...base(ev), '--goal=-x: describe', '--max-steps', '2'], nodeFlags);
+        const r = cli([...base(ev), '--goal=-x: describe', '--max-steps', '2'], nodeFlags(ev));
         assert.equal(r.code, 0, r.stderr);
         assert.equal(verifyEvidenceDir(ev).ok, true);
         assert.equal(readManifest(ev).budgets.max_steps, 2);

@@ -33,14 +33,20 @@ Use placeholders: `<TC>` is the Tantular Coder checkout, `<WS>` is a scratch cop
 # 0. Environment self-check (no network access)
 node --permission --allow-fs-read=<TC> <TC>/bin/tantular-coder.mjs doctor
 
+# Create one empty evidence directory per run first (mode 700). Since H03 each run's grant must
+# name its own evidence directory exactly, so a run cannot create it inside an ungranted parent.
+mkdir -m 700 <EV>/analyze <EV>/propose
+
 # 1. Analyze with reasoning off (default), local model, hard limits
-node --permission --allow-fs-read=<TC> --allow-fs-read=<WS> --allow-fs-read=<EV> --allow-fs-write=<EV> \
+node --permission --allow-fs-read=<WS> --allow-fs-read=<EV>/analyze --allow-fs-write=<EV>/analyze \
+  --allow-fs-read=<TC> \
   <TC>/bin/tantular-coder.mjs analyze --workspace <WS> --evidence-dir <EV>/analyze \
   --provider ollama --profile qwen3.5-9b --goal "What does add() in src/calc.js do?" \
   --max-steps 4 --max-tool-calls 6 --timeout-seconds 180 --require-permission-model
 
 # 2. Propose (writes a diff to evidence only; NEVER applied)
-node --permission --allow-fs-read=<TC> --allow-fs-read=<WS> --allow-fs-read=<EV> --allow-fs-write=<EV> \
+node --permission --allow-fs-read=<WS> --allow-fs-read=<EV>/propose --allow-fs-write=<EV>/propose \
+  --allow-fs-read=<TC> \
   <TC>/bin/tantular-coder.mjs propose --workspace <WS> --evidence-dir <EV>/propose \
   --provider ollama --profile qwen3.5-9b --goal "Fix the bug in add()" \
   --max-steps 5 --max-tool-calls 8 --timeout-seconds 240 --require-permission-model
@@ -51,6 +57,16 @@ node <TC>/bin/tantular-coder.mjs verify-evidence <EV>/propose
 ```
 
 The evidence directory needs **read and write** grants: the CLI reads it to verify that it lies outside the workspace (finding F1 of the first M10 run).
+
+Since Phase 1B H03, a confined model command checks its launch grants before any evidence or
+provider work. The grants must equal the expected set exactly: read `<TC>`, `<WS>` and the run's
+evidence directory (plus one exact read grant for each `--policy-file`, `--mock-script` or
+`--system-prompt-file` outside those), and write the evidence directory only. A broader grant, such
+as `<EV>` for `<EV>/analyze`, is refused (`permission-grant-unexpected`), as is a missing one
+(`permission-grant-missing`) or a permission option in `NODE_OPTIONS` that is not part of that set.
+Keep `NODE_OPTIONS` free of permission options. On Node 22.17, list `<TC>` last when it lies in a
+different top-level directory from `<WS>` and `<EV>` (a Node grant-order defect; see
+`docs/SECURITY-MODEL.md` §3); the command `doctor` prints already uses a compatible order.
 
 Since `0.2.0-alpha.1` (Phase 1B H01), `analyze`, `plan` and `propose` refuse to run without
 `--permission`, so `--require-permission-model` is now implied for them. `<EV>` must already exist.

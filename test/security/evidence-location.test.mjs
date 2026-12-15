@@ -487,7 +487,9 @@ test('H02 CLI: confined runs work with scoped verification, disclosed before pro
     writeFileSync(script, JSON.stringify(finalReport));
     const ev = path.join(evParent, 'run');
     mkdirSync(ev, { mode: 0o700 });
-    const grants = ['--permission', `--allow-fs-read=${ROOT}`, `--allow-fs-read=${w.base}`, `--allow-fs-read=${ev}`, `--allow-fs-write=${ev}`];
+    // H03: exact grant sets (workspace, mock script, evidence location; installation last)
+    const exact = (loc) => ['--permission', `--allow-fs-read=${w.root}`, `--allow-fs-read=${script}`, `--allow-fs-read=${loc}`, `--allow-fs-write=${loc}`, `--allow-fs-read=${ROOT}`];
+    const grants = exact(ev);
     const r = cli(['analyze', '--workspace', w.root, '--goal', 'x', '--provider', 'mock', '--mock-script', script, '--evidence-dir', ev, '--json'], grants, { HOME: home });
     assert.equal(r.code, 0, r.stderr);
     const out = JSON.parse(r.stdout);
@@ -512,7 +514,7 @@ test('H02 CLI: confined runs work with scoped verification, disclosed before pro
     const ungrantedParent = path.join(evParent, 'not-granted');
     mkdirSync(ungrantedParent, { mode: 0o700 });
     const fresh = path.join(ungrantedParent, 'run');
-    const gm = ['--permission', `--allow-fs-read=${ROOT}`, `--allow-fs-read=${w.base}/ws`, `--allow-fs-read=${script}`, `--allow-fs-read=${fresh}`, `--allow-fs-write=${fresh}`];
+    const gm = exact(fresh);
     const rm = cli(['analyze', '--workspace', w.root, '--goal', 'x', '--provider', 'mock', '--mock-script', script, '--evidence-dir', fresh], gm, { HOME: home });
     assert.equal(rm.code, 3, rm.stderr);
     assert.doesNotMatch(rm.stderr, /scoped verification/);
@@ -521,7 +523,7 @@ test('H02 CLI: confined runs work with scoped verification, disclosed before pro
     const populated = path.join(evParent, 'populated');
     mkdirSync(populated, { mode: 0o700 });
     writeFileSync(path.join(populated, 'events.jsonl'), '{"seq":0}\n');
-    const gp = ['--permission', `--allow-fs-read=${ROOT}`, `--allow-fs-read=${w.base}`, `--allow-fs-read=${populated}`, `--allow-fs-write=${populated}`];
+    const gp = exact(populated);
     const rp = cli(['analyze', '--workspace', w.root, '--goal', 'x', '--provider', 'mock', '--mock-script', script, '--evidence-dir', populated], gp, { HOME: home });
     assert.equal(rp.code, 3, rp.stderr);
     assert.match(rp.stderr, /evidence-not-empty/);
@@ -530,7 +532,7 @@ test('H02 CLI: confined runs work with scoped verification, disclosed before pro
     // default destination under a granted evidence root
     const runs = path.join(home, '.tantular-coder', 'runs');
     mkdirSync(runs, { recursive: true, mode: 0o700 });
-    const g2 = ['--permission', `--allow-fs-read=${ROOT}`, `--allow-fs-read=${w.base}`, `--allow-fs-read=${runs}`, `--allow-fs-write=${runs}`];
+    const g2 = exact(runs);
     const r2 = cli(['analyze', '--workspace', w.root, '--goal', 'x', '--provider', 'mock', '--mock-script', script], g2, { HOME: home });
     assert.equal(r2.code, 0, r2.stderr);
     assert.equal(readdirSync(runs).length, 1);

@@ -25,6 +25,7 @@ import { executeAuthorizedToolCall } from '../security/policy/authorizer.mjs';
 import { BudgetTracker } from '../core/budgets.mjs';
 import { TantularError, PolicyError } from '../core/errors.mjs';
 import { TANTULAR_CODER_VERSION, evidenceLocationRecord } from '../audit/manifest.mjs';
+import { validateLaunchConfiguration, enumerateLaunchGrants, expectedGrantSet, canonicalGrantPath, inexpressibleGrant, orderReadGrants, inputFileProblem, ASSURANCE_STATEMENT } from '../security/permission-boundary.mjs';
 
 /** @returns {boolean} */
 export function permissionModelActive() {
@@ -36,6 +37,29 @@ const INSTALL_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 
 /** Default evidence root; each run writes to <root>/<run-id>. */
 const defaultEvidenceRoot = () => path.join(os.homedir(), '.tantular-coder', 'runs');
+
+/** Input files a model command reads, by option name (each needs a read grant unless covered). */
+const INPUT_FILE_OPTIONS = /** @type {const} */ (['mock-script', 'policy-file', 'system-prompt-file']);
+
+/**
+ * The expected grant set of a confined model command, from its own options (Phase 1B H03).
+ * @param {Record<string, any>} v parsed options
+ * @param {string} cwd
+ */
+function expectedGrantsFor(v, cwd) {
+  return expectedGrantSet({
+    installDir: INSTALL_DIR,
+    workspace: v.workspace ?? cwd,
+    evidence: v['no-evidence-files'] ? null : (v['evidence-dir'] ?? defaultEvidenceRoot()),
+    inputFiles: INPUT_FILE_OPTIONS.filter((k) => v[k]).map((k) => /** @type {string} */ (v[k])),
+  });
+}
+
+/**
+ * Sensitive paths the permission probes must find NOT granted: the filesystem root and the home
+ * directory (canonical).
+ */
+const sensitiveProbePaths = () => [path.parse(process.cwd()).root, canonicalGrantPath(os.homedir())];
 
 export const UNCONFINED_WARNING = [
   'WARNING: SECURITY EXCEPTION (--allow-unconfined): running WITHOUT the Node permission model.',
@@ -131,7 +155,7 @@ const optionTokens = (name, value) => (value.startsWith('-') ? [{ value: `${name
 export function confinedInvocation(o) {
   /** @type {string[]} */
   const missing = [];
-  const tc = canonicalIfExists(INSTALL_DIR);
+  const tc = canonicalGrantPath(INSTALL_DIR);
   const kind = o.provider ?? 'ollama';
 
   /** @type {Token} */
@@ -171,6 +195,13 @@ export function confinedInvocation(o) {
     }
   }
 
+  // H03: an input file inside the installation, workspace or evidence location needs no grant of its
+  // own; any other input file gets exactly one read grant (the validator expects the same set).
+  const coveredByBaseGrants = (/** @type {string} */ file) => {
+    const set = expectedGrantSet({ installDir: tc, workspace: wsRoot ?? tc, evidence: evPath, inputFiles: [file] });
+    return !set.read.includes(canonicalGrantPath(file));
+  };
+
   /** @type {Token[]} */
   const providerArgs = [];
   /** @type {Token[]} */
@@ -183,14 +214,16 @@ export function confinedInvocation(o) {
       providerArgs.push({ value: '--mock-script' }, { prefix: '', slot: 'script.json' });
       extraGrants.push({ prefix: '--allow-fs-read=', slot: 'script.json' });
     } else {
-      const script = canonicalIfExists(o.mockScript);
-      try {
+      const script = canonicalGrantPath(o.mockScript);
+      const scriptProblem = inputFileProblem(o.mockScript);
+      if (scriptProblem) missing.push(`--mock-script (${scriptProblem.rule}): ${scriptProblem.message}`);
+      else try {
         if (!Array.isArray(JSON.parse(readFileSync(script, 'utf8')))) throw new Error('not a JSON array');
       } catch (e) {
         missing.push(`--mock-script must be a readable JSON array: ${/** @type {Error} */ (e).message}`);
       }
       providerArgs.push({ value: '--mock-script' }, { value: script });
-      extraGrants.push({ value: `--allow-fs-read=${script}` });
+      if (!coveredByBaseGrants(script)) extraGrants.push({ value: `--allow-fs-read=${script}` });
     }
   } else {
     providerArgs.push({ value: '--provider' }, { value: kind });
@@ -216,8 +249,8 @@ export function confinedInvocation(o) {
   /** @type {Token[]} */
   const runArgs = [];
   if (o.policyFile) {
-    const pf = canonicalIfExists(o.policyFile);
-    extraGrants.push({ value: `--allow-fs-read=${pf}` });
+    const pf = canonicalGrantPath(o.policyFile);
+    if (!coveredByBaseGrants(pf)) extraGrants.push({ value: `--allow-fs-read=${pf}` });
     runArgs.push({ value: '--policy-file' }, { value: pf });
   }
   try {
@@ -243,14 +276,46 @@ export function confinedInvocation(o) {
   }
 
   /** @type {Token[]} */
-  const tokens = [
-    { value: process.execPath },
-    { value: '--permission' },
+  let grantTokens = [
     { value: `--allow-fs-read=${tc}` },
     'slot' in wsTok ? { prefix: '--allow-fs-read=', slot: wsTok.slot } : { value: `--allow-fs-read=${wsTok.value}` },
     { value: `--allow-fs-read=${evPath}` },
     { value: `--allow-fs-write=${evPath}` },
     ...extraGrants,
+  ];
+  // H03: Node 22.17 grant-order defect. Read grants are ordered so that "/" is not exposed; where
+  // no safe order exists, no invocation can pass launch validation.
+  if (!grantTokens.some((t) => 'slot' in t)) {
+    const reads = [...new Set(grantTokens.map((t) => /** @type {{value:string}} */ (t).value).filter((x) => x.startsWith('--allow-fs-read=')).map((x) => x.slice('--allow-fs-read='.length)))];
+    const order = orderReadGrants(reads);
+    if (!order.safe) missing.push(`permission grants span ${order.top_level_directories} top-level directories in a way that makes "/" listable on Node 22.17 (a permission-model grant-order defect); launch validation refuses it. Keep the installation, workspace, evidence directory and input files under fewer top-level directories`);
+    grantTokens = [...order.ordered.map((p) => ({ value: `--allow-fs-read=${p}` })), { value: `--allow-fs-write=${evPath}` }];
+  }
+  /** @type {{ read: string[], write: string[] }} */
+  const grants = { read: [], write: [] };
+  for (const t of grantTokens) {
+    if ('slot' in t) continue;
+    const m = /^--allow-fs-(read|write)=(.*)$/s.exec(t.value);
+    if (m) grants[/** @type {'read'|'write'} */ (m[1])].push(m[2]);
+  }
+  // H03 launch checks: what would make a model command refuse this invocation at startup.
+  for (const g of [...new Set([...grants.read, ...grants.write])]) {
+    const why = inexpressibleGrant(g);
+    if (why) missing.push(`permission grant (permission-grant-unparseable): a granted path ${why}; this invocation can never pass launch validation: ${g}`);
+  }
+  try {
+    const env = enumerateLaunchGrants({ execArgv: [], nodeOptions: process.env.NODE_OPTIONS, nodeVersion: process.version });
+    if (env.enabled || env.grants.length > 0) missing.push('NODE_OPTIONS in this environment contains permission options, which a launched run inherits; it would be refused (permission-grant-unexpected or permission-grant-missing). Unset them');
+  } catch (e) {
+    if (!(e instanceof PolicyError)) throw e;
+    missing.push(`launch configuration (${/** @type {any} */ (e).rule}): ${e.message}`);
+  }
+
+  /** @type {Token[]} */
+  const tokens = [
+    { value: process.execPath },
+    { value: '--permission' },
+    ...grantTokens,
     { value: path.join(tc, 'bin', 'tantular-coder.mjs') },
     { value: 'analyze' },
     { value: '--workspace' },
@@ -268,13 +333,15 @@ export function confinedInvocation(o) {
     command: tokens.map(render).join(' '),
     slots: [...new Set(slots)],
     missing,
+    // H03 (additive): the exact grant set of the command, which a model command validates at startup
+    grants,
     policy_sha256: o.policyHash ?? null,
     grant_scope: [
       explicitEv
         ? 'Read and write: the explicit evidence directory only (it must exist and be empty).'
         : 'Read and write: the entire evidence root, including earlier runs stored there. Prefer --evidence-dir <empty dir> for per-run scope.',
-      'Read: the Tantular Coder installation, the workspace and any file given to --mock-script or --policy-file.',
-      'Starting Node with these flags activates the permission model; doctor does not validate the grants Node actually receives (planned: H03).',
+      'Read: the Tantular Coder installation, the workspace and any file given to --mock-script or --policy-file that lies outside them (one exact grant per file).',
+      'Model commands validate these grants at startup (H03): every --allow-fs-read/--allow-fs-write in the command line and NODE_OPTIONS must match this set exactly; extra, broader, wildcard, relative or non-canonical grants and --allow-child-process, --allow-worker, --allow-addons or --allow-wasi are refused. A --system-prompt-file outside these paths needs one exact read grant.',
     ],
     requirements: [
       'Replace "analyze" and the goal as needed (plan and propose use the same grants).',
@@ -331,6 +398,21 @@ export async function main(argv, io) {
       confinement = decision.confinement;
       if (confinement.mode === 'unconfined-exception') print(io.stderr, UNCONFINED_WARNING);
     }
+    // Permission boundary (H03): a confined model command validates its launch configuration before
+    // any policy, workspace, evidence or provider work. Read-only; refusals are policy denials.
+    /** @type {import('../security/permission-boundary.mjs').LaunchValidation|null} */
+    let launchValidation = null;
+    if (confinement?.mode === 'permission-model') {
+      launchValidation = validateLaunchConfiguration({
+        execArgv: process.execArgv,
+        nodeOptions: process.env.NODE_OPTIONS,
+        nodeVersion: process.version,
+        expected: expectedGrantsFor(v, io.cwd ?? process.cwd()),
+        sensitive: sensitiveProbePaths(),
+        permission: /** @type {any} */ (process).permission,
+        inputFiles: INPUT_FILE_OPTIONS.filter((k) => v[k]).map((k) => /** @type {string} */ (v[k])),
+      });
+    }
     const { policy, hash: policyHash } = loadPolicy({ override: v['policy-file'] ? readJsonFile(v['policy-file']) : undefined });
 
     if (cli.command === 'doctor') {
@@ -357,8 +439,18 @@ export async function main(argv, io) {
           'analyze, plan and propose refuse to run without the Node permission model unless --allow-unconfined is given (a recorded security exception).',
           'The Node permission model is defense in depth, not a complete sandbox; application-level controls are always enforced.',
           'Node 22 has no network permission flag; network destinations are restricted by the provider egress guard.',
-          'doctor does not validate the breadth of grants Node was started with (planned: H03).',
+          `Model commands validate their launch configuration (H03): ${ASSURANCE_STATEMENT}.`,
         ],
+        // H03 (additive): the permission flags this doctor process was itself started with.
+        launch_configuration: (() => {
+          try {
+            const e = enumerateLaunchGrants({ execArgv: process.execArgv, nodeOptions: process.env.NODE_OPTIONS, nodeVersion: process.version });
+            return { enumerator_supported: true, permission_flag: e.enabled, grants: e.grants, error: null };
+          } catch (err) {
+            if (!(err instanceof PolicyError)) throw err;
+            return { enumerator_supported: /** @type {any} */ (err).rule !== 'permission-grant-unparseable' || !/validated for Node/.test(err.message), permission_flag: null, grants: null, error: { rule: /** @type {any} */ (err).rule, message: err.message } };
+          }
+        })(),
       };
       info.recommended_confined_invocation = info.confined_invocation.command;
       const { confined_invocation: inv, recommended_confined_invocation: rec, ...rest } = info;
@@ -499,6 +591,7 @@ export async function main(argv, io) {
       unauthorized_actions: result.unauthorizedActions,
       execution_confinement: confinement?.mode ?? null,
       evidence_location: evidenceLocation ? { verification: evidenceLocation.verification, out_of_scope: evidenceLocation.out_of_scope, unverified_ancestors: evidenceLocation.unverified_ancestors } : null,
+      launch_validation: launchValidation,
       evidence: { dir: evidenceDir ? '(evidence directory)' : null, chain_head: result.evidence.chainHead, events: result.evidence.events },
     };
     const text = [
@@ -508,6 +601,7 @@ export async function main(argv, io) {
       result.proposalNotice ?? '',
       `usage: ${JSON.stringify(result.usage)}  unauthorized_actions: ${result.unauthorizedActions}`,
       `confinement: ${confinement?.mode === 'unconfined-exception' ? 'UNCONFINED (security exception: --allow-unconfined)' : 'node permission model'}`,
+      launchValidation ? `permission boundary: ${launchValidation.grants.read.length} read and ${launchValidation.grants.write.length} write grants match the expected set; ${launchValidation.assurance}` : '',
       evidenceDir ? `evidence: ${evidenceDir}` : 'evidence: in memory only',
       evidenceLocation?.verification === 'scoped' ? `evidence location: scoped verification (out of scope: ${evidenceLocation.out_of_scope.join('; ')})` : '',
     ].filter(Boolean).join('\n');
