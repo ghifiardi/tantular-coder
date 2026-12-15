@@ -70,6 +70,52 @@ live model is available. Without `--evidence-dir`, the printed grant covers the 
 evidence root, including earlier runs. `--require-permission-model` can additionally be used for
 `summary` and `search`.
 
+**Launch-configuration validation (H03, pending independent review).** Before any policy,
+workspace, evidence or provider work, a confined `analyze`, `plan` or `propose` enumerates every
+permission-related flag from `process.execArgv` and `NODE_OPTIONS` and compares the filesystem
+grants with an exact expected set:
+
+- read: the installation, the workspace, the evidence location, and each input file named by
+  `--mock-script`, `--policy-file` or `--system-prompt-file` that none of those contains (one grant
+  per file). Each input must resolve to an existing **regular file**: a directory, a missing path or
+  another type is refused (`permission-grant-unexpected`), and an input whose type cannot be read
+  because it is not granted is refused (`permission-grant-missing`);
+- write: the evidence location only;
+- the evidence location is the explicit `--evidence-dir`, or exactly the default evidence root when
+  it is omitted; with `--no-evidence-files` there is none and any evidence grant is refused.
+
+Paths are compared in normalized, canonical (on-disk) form; repeated grants count once. Refusals
+carry rule IDs: `permission-grant-unparseable` (syntax or sources that cannot be enumerated exactly:
+comma "lists", relative paths, values on `--permission`, negated permission flags, ambiguous
+`NODE_OPTIONS` quoting, `--experimental-config-file`/`--experimental-default-config-file`, a Node
+version other than 22.17.0); `permission-grant-unexpected` (an extra or broader grant, a wildcard, a
+symbolic-link or case alias, a write grant on a read-only path, `--allow-child-process`,
+`--allow-worker`, `--allow-addons` or `--allow-wasi`); `permission-grant-missing` (an expected grant
+is absent). A secondary check asks `process.permission.has()` whether each expected path is granted
+and whether the filesystem root, the home directory and the child-process, worker, WASI and addon
+capabilities are not; any disagreement is refused.
+
+This validates the **launch configuration and selected permission probes**. It does **not**
+enumerate the complete effective runtime permissions, which Node 22 does not expose; Node and the
+operating system remain in the trusted computing base. Because the evidence grant is exact, an
+explicit evidence directory must exist before a confined run (doctor already requires this): the
+directory it would be created in is not granted, so H02 refuses to create it there
+(`evidence-unverifiable`). Doctor prints the grant set (`confined_invocation.grants`), its own
+enumerated launch grants (`launch_configuration`), and marks a command not ready when
+`NODE_OPTIONS` carries permission options, when a path cannot be expressed as an exact grant (`,` or
+`*`), or when no safe grant order exists (below). Validation applies to confined CLI model commands
+only; the explicit `--allow-unconfined` exception, `summary`, `search` and direct engine callers are
+not validated.
+
+**Node 22.17 grant-order defect.** Measured on Node 22.17.0: when read grants span more than one
+top-level directory, some grant orders make the filesystem root itself listable (reading and
+`lstat` of `/` are allowed and `process.permission.has()` reports it granted). Nothing below `/` was
+exposed in the measured cases. Node applies `NODE_OPTIONS` grants before command-line grants. The
+probe of `/` refuses every affected launch, failing closed. Doctor orders the grants so that a
+second top-level directory holding a single grant comes last, which was not affected in any measured
+case; layouts spanning three or more top-level directories, or two each holding several grants, are
+reported as unable to produce a compliant invocation on Node 22.17.
+
 **Unconfined runs are not equivalent to confined runs.** With `--allow-unconfined`, the runtime
 filesystem read/write restrictions and the runtime child-process and worker restrictions are absent.
 Every application-level control stays enforced.
@@ -85,7 +131,8 @@ may also supply any declaration, including one that names the CLI as its source.
 How to read the manifest: `security_exception: false` means no exception was *declared*. It does not
 prove the run was confined, and neither does `permission_model_active`, which is also passed in by
 the caller. Starting Node with `--permission` establishes that the permission model is active, not
-that its grants are narrow: H01 does not check grant breadth (T24; planned H03).
+that its grants are narrow. Since H03 the CLI validates the launch grants of confined model commands
+(above); the manifest does not record that validation (T24).
 
 **Evidence location (H02).** Before any provider work, the evidence directory must be new or empty
 and owned by the current user. It must not be the filesystem root, the home directory or its
@@ -192,13 +239,13 @@ All T1–T23 controls are **implemented** as described in §4, except:
 | T3 | partial | Since H02 the home-directory and ancestor refusal compares on-disk identity (T26). Pending independent review; the limits in §5 apply. |
 | T5 | partial | Redaction is pattern-based; unusual secret formats can pass (L3; planned H04). |
 | T10 | partial | Since H02 the evidence location is checked by on-disk identity and evidence is only written to a fresh directory (T25, T26; pending independent review). Verification has gaps (T27). |
-| T22 | partial | Required by default for CLI model commands since H01, but not enforced for direct engine invocation, waivable by the recorded `--allow-unconfined` exception, and grant breadth is unchecked (L2; T24). |
+| T22 | partial | Required by default for CLI model commands since H01, but not enforced for direct engine invocation and waivable by the recorded `--allow-unconfined` exception. Since H03 the launch grants of confined CLI model commands are validated (T24; pending independent review); effective runtime permissions are not enumerated (L2). |
 
 ### New and revised threats
 
 | # | Threat | Current state | Status | Planned control (milestone) | Tests |
 |---|---|---|---|---|---|
-| T24 | Over-broad, unrelated or unexpected permission grants at launch, including grants supplied through `NODE_OPTIONS` and wildcard grants | Grants are not inspected | planned (H03) | Launch-configuration validation, plus selected permission probes. Complete verification of effective runtime permissions is **not** claimed | planned: H03 grant matrix |
+| T24 | Over-broad, unrelated or unexpected permission grants at launch, including grants supplied through `NODE_OPTIONS` and wildcard grants | Implemented in H03, **pending independent review**, for confined CLI model commands: grants from `execArgv` and `NODE_OPTIONS` are enumerated and must equal the exact expected set (rule IDs `permission-grant-unparseable`, `permission-grant-unexpected`, `permission-grant-missing`), before any evidence or provider work; prohibited capability flags and configuration-file sources are refused; `process.permission.has()` probes cross-check expected and sensitive paths; doctor reports the grant set. Each input file must be an existing regular file. Validated for Node 22.17.0 only. Complete verification of effective runtime permissions is **not** claimed; direct engine callers and non-model commands are not validated | partial | Independent review of H03; Ubuntu and macOS CI; re-validation on each Node upgrade; engine-side corroboration for direct callers (separate decision) | `integration/cli` H03 grant matrix; `integration/confinement` and `security/evidence-location` exact-grant launches |
 | T25 | Unsafe evidence location: filesystem root, home directory, ancestors, a pre-populated directory, a symlinked or group- or world-writable parent | Implemented in H02, **pending independent review**: evidence-location rules with refusal rule IDs, mandatory and fail-closed, enforced before any provider work; no symbolic link anywhere in the path and no group- or world-writable ancestor, without exceptions. Under the permission model, ancestors outside the grants are out of scope (scoped verification, disclosed before work and recorded in evidence and manifest). The writer starts a log only in a new or empty, owned, non-symlinked directory and creates its files exclusively (cooperating writers). Point-in-time checks (TOCTOU) | partial | Independent review of H02; ancestor coverage inside confined runs depends on grant design (H03) | `security/evidence-location` lifecycle, scope and CLI tests |
 | T26 | Path identity on case-insensitive file systems for operator-supplied paths (workspace root, evidence directory) | Implemented in H02, **pending independent review**: on-disk identity from the native realpath plus device and inode comparison where metadata is readable, in the CLI evidence check and in workspace containment; no case or Unicode folding. Precondition was an operator-supplied path; not reachable by model output or repository content | partial | Independent review of H02. Residual: filesystems whose native realpath does not return the on-disk name (for example case-folding directories on Linux) rely on the device and inode comparison, which the permission model can block | `security/evidence-location` identity tests (case and Unicode cases run only where the test filesystem folds names; otherwise skipped with the reason) |
 | T27 | Evidence verification completeness | Verification does not require a complete, sealed run record and does not bind every manifest field, so some removals and manifest edits are not detected. Precondition: write access to the evidence directory | planned (H06) | Require a sealed final event and a manifest; bind the manifest digest into the chain and signature | `unit/evidence` (current coverage); planned: completeness tests |
@@ -237,9 +284,15 @@ All T1–T23 controls are **implemented** as described in §4, except:
   `propose` require it by default, unless the operator uses the recorded `--allow-unconfined`
   exception. Direct programmatic invocation of the engine is not covered. L1 is therefore
   addressed for the CLI only, and is **not** closed for every execution path.
-- **Broad permission grants are not prevented.** The CLI does not check how broad the operator's
-  `--allow-fs-read`/`--allow-fs-write` grants are (for example, a home directory as the evidence
-  directory).
+- **Launch validation is not effective-permission verification (H03).** Confined CLI model
+  commands refuse permission grants that differ from the exact expected set, from `execArgv` or
+  `NODE_OPTIONS`. Node 22 offers no API listing the effective runtime permissions, so validation
+  covers the launch configuration and selected `process.permission.has()` probes only. It depends on
+  measured Node 22.17 behaviour (flag spellings, `NODE_OPTIONS` parsing, grant matching), refuses
+  other Node versions, and must be re-validated on every Node upgrade. On Node 22.17 some grant
+  orders across top-level directories expose a listing of `/`; affected launches are refused rather
+  than corrected. `summary`, `search`, the `--allow-unconfined` exception and direct engine callers
+  are not validated. Pending independent review.
 - **Evidence is tamper-evident but not independently anchored.** The hash chain detects edits to
   the events file, but not wholesale replacement or deletion of an evidence directory.
 - **Path identity and evidence location are point-in-time checks (H02).** Workspace and evidence

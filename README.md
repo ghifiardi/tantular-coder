@@ -47,8 +47,21 @@ with a local endpoint, a valid goal and valid budgets. A `--policy-file`, budget
 does not represent, such as `--system-prompt-file` or consent flags, make it incomplete. Otherwise
 `doctor` prints a template and lists what is missing. It never contacts the provider and never adds `--allow-remote-inference`. Without
 `--evidence-dir`, the command grants the whole default evidence root, including earlier runs.
-Starting Node with the printed flags activates the permission model; `doctor` does not validate the
-grants Node actually receives (planned: H03).
+`doctor` also reports the exact grant set (`confined_invocation.grants`) and the permission flags it
+was itself started with (`launch_configuration`).
+
+**Launch validation (since H03, pending independent review).** A confined `analyze`, `plan` or
+`propose` enumerates the permission flags from the command line and `NODE_OPTIONS` before any
+evidence or provider work, and refuses grants that differ from the exact expected set: read the
+installation, the workspace, the evidence directory (or exactly the default evidence root) and each
+input file outside those (each an existing regular file); write the evidence directory only. Extra, broader, wildcard, relative or
+aliased grants, missing grants, and `--allow-child-process`, `--allow-worker`, `--allow-addons` or
+`--allow-wasi` are refused with rule IDs (`permission-grant-unexpected`,
+`permission-grant-unparseable`, `permission-grant-missing`). An explicit evidence directory must
+therefore exist before a confined run. This validates the launch configuration and selected
+`process.permission.has()` probes on Node 22.17.0 only; it does not enumerate the complete effective
+runtime permissions. Use the command `doctor` prints; see
+[`docs/SECURITY-MODEL.md`](docs/SECURITY-MODEL.md) §3 for the Node 22.17 grant-order defect.
 
 `--allow-unconfined` runs without the permission model. It is a **security exception**: it prints
 a warning, and once the run starts it is recorded in the evidence (in memory only with
