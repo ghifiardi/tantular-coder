@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { makeWorkspace, tempDir, hashTree } from '../helpers/fs.mjs';
@@ -252,12 +252,13 @@ test('confined read-then-propose through the normal client path: model ID, Beare
     assert.deepEqual(second.filter((m) => m.role === 'tool').map((m) => m.tool_call_id), assistant.tool_calls.map((c) => c.id));
     assert.ok(!JSON.stringify(srv.requests.map((q) => q.body)).includes(REASONING_MARKER), 'reasoning text is not sent back');
 
-    // the proposal is recorded in evidence only; the workspace is untouched
+    // H05: this always-remote profile defaults to minimal evidence (no --evidence-level is passed).
+    // The proposal reaches the operator through the command output only; the workspace is untouched.
     assert.equal(out.proposals.length, 1);
     assert.equal(out.proposals[0].path, 'src/truncate.js');
     assert.equal(out.proposals[0].applied, false);
     assert.match(out.proposals[0].diff, /^\+  if \(maxLength < 3\) return text\.slice\(0, maxLength\);$/m);
-    assert.equal(readFileSync(path.join(ev, out.proposals[0].artifact), 'utf8'), out.proposals[0].diff);
+    assert.equal(out.proposals[0].artifact, null, 'minimal evidence: no proposal artefact is persisted');
     assert.equal(hashTree(w.root), before, 'workspace unchanged: the patch is not applied');
     assert.equal(readFileSync(path.join(w.root, 'src/truncate.js'), 'utf8'), FILES['src/truncate.js']);
 
@@ -273,7 +274,11 @@ test('confined read-then-propose through the normal client path: model ID, Beare
     assert.deepEqual(events.filter((e) => e.type === 'tool.executed').map((e) => e.data.tool), ['read_file', 'read_file', 'propose_patch']);
     assert.equal(events.filter((e) => e.type === 'tool.authorized').length, 3, 'every executed call was authorized first');
     const persisted = readTree(ev);
-    assert.ok(persisted.some((f) => f.rel === 'manifest.json') && persisted.some((f) => f.rel.startsWith('proposals/')));
+    assert.ok(persisted.some((f) => f.rel === 'manifest.json'));
+    assert.ok(!persisted.some((f) => f.rel.startsWith('proposals/')) && !existsSync(path.join(ev, 'proposals')), 'no proposals/ directory at minimal');
+    const manifest = JSON.parse(readFileSync(path.join(ev, 'manifest.json'), 'utf8'));
+    assert.equal(manifest.data_minimization.evidence_level, 'minimal', 'the sealed manifest records minimal evidence');
+    assert.equal(manifest.data_minimization.level_source, 'default-remote');
     for (const f of persisted) {
       assert.ok(!f.text.includes(SYNTHETIC_KEY), `synthetic key absent from ${f.rel}`);
       assert.ok(!f.text.includes(REASONING_MARKER), `reasoning text absent from ${f.rel}`);

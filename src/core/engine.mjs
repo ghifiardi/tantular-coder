@@ -5,7 +5,7 @@
  * Every model response is classified (§9); every tool call passes validation and the authorization
  * pipeline (§11). Outcomes are explicit; transport success is never treated as task success.
  */
-import { BudgetTracker } from './budgets.mjs';
+import { BudgetTracker, ProviderByteBudget, PROVIDER_BYTES, CONTEXT_ENTRIES, resolveLimit } from './budgets.mjs';
 import { BudgetError, ConsentError, ProviderError, TantularError } from './errors.mjs';
 import { buildSystemPrompt } from './prompts.mjs';
 import { classifyResponse, STATES } from '../validation/response-classifier.mjs';
@@ -46,6 +46,38 @@ export function countUnauthorizedActions(events) {
 }
 
 /**
+ * Cap the initial repository context (Phase 1B H05): at most `max` named entries are sent (top-level
+ * names first, then manifest paths). Beyond the cap only aggregate counts are sent; no name or content
+ * of an omitted entry. Below or at the cap the summary is returned unchanged.
+ * @param {ReturnType<typeof summarizeRepository>} summary @param {number} max
+ */
+export function capRepositorySummary(summary, max) {
+  const named = summary.top_level.length + summary.manifests.length;
+  if (named <= max) return { summary, named, sent: named, omitted: 0 };
+  const top = summary.top_level.slice(0, max);
+  const manifests = summary.manifests.slice(0, Math.max(0, max - top.length));
+  const capped = {
+    ...summary,
+    top_level: top,
+    manifests,
+    omitted: { top_level_entries: summary.top_level.length - top.length, manifest_entries: summary.manifests.length - manifests.length, note: 'names beyond the context cap are not sent' },
+  };
+  return { summary: capped, named, sent: top.length + manifests.length, omitted: named - top.length - manifests.length };
+}
+
+/**
+ * Bytes one chat request hands to the provider (see PROVIDER_BYTES in budgets.mjs for the definition).
+ * @param {any} provider @param {import('../providers/provider.mjs').ChatRequest} req
+ * @returns {{ bytes: number, measure: 'provider-json-body'|'engine-request-json' }}
+ */
+export function providerRequestBytes(provider, req) {
+  if (typeof provider.buildBody === 'function') return { bytes: Buffer.byteLength(JSON.stringify(provider.buildBody(req)), 'utf8'), measure: 'provider-json-body' };
+  // The per-request timeout depends on the remaining run time, so it is left out to keep counts deterministic.
+  const engineRequest = { system: req.system, messages: req.messages, tools: req.tools, reasoning: req.reasoning, sampling: req.sampling, maxOutputTokens: req.limits.maxOutputTokens, contextTokens: req.limits.contextTokens, residency: req.residency };
+  return { bytes: Buffer.byteLength(canonicalJson(engineRequest), 'utf8'), measure: 'engine-request-json' };
+}
+
+/**
  * @param {{
  *   mode: 'analyze'|'plan'|'propose', goal: string,
  *   workspace: import('../workspace/containment.mjs').Workspace,
@@ -57,7 +89,16 @@ export function countUnauthorizedActions(events) {
  *   confinement?: { mode: 'permission-model'|'unconfined-exception', source: string },
  *   evidenceLocation?: { verification: 'full'|'scoped', out_of_scope: string[], unverified_ancestors: number },
  *   requestTimeoutMs?: number,
+ *   minimization?: { evidenceLevel?: 'standard'|'minimal', maxProviderBytes?: number, maxContextEntries?: number },
  * }} opts
+ *
+ * Data minimization (Phase 1B H05). The context cap and the provider byte budget are ALWAYS enforced
+ * (defaults when not supplied), and a remote or cloud-backed provider tightens an evidence log that
+ * was not given an explicit level to 'minimal'. Callers that supply `minimization` (the CLI always
+ * does) get the full record: the `data.minimization` event, per-request byte counts, totals in
+ * `run.finished` and the manifest. Callers that omit it (the offline benchmark, earlier direct
+ * callers) keep their pre-H05 evidence unless a control takes effect: a capped context, a refused
+ * request or a minimal level is always recorded.
  *
  * Confinement (Phase 1B H01) is ENFORCED BY THE CLI, not here. The engine records the caller's
  * declaration without verifying it. Direct programmatic callers (tests, the offline benchmark, future
@@ -93,7 +134,49 @@ export async function runTask(opts) {
   let descriptor = opts.provider.describe();
   /** @type {Set<string>} */
   let allowedTools = new Set();
+  const min = opts.minimization;
+  const record = Boolean(min);
+  /** @type {ProviderByteBudget|null} */
+  let bytes = null;
+  /** @type {string|null} */
+  let measure = null;
+  let contextMax = CONTEXT_ENTRIES.default;
+  let levelSource = evidence.level === 'minimal' ? 'explicit' : 'default';
+  /**
+   * Level selection without an explicit choice: a non-local provider gets minimal. A provider whose
+   * locality capability detection may still change (any provider except the in-process mock) gets a
+   * PROVISIONAL minimal level, so every event recorded before detection already satisfies the minimal
+   * policy if the provider turns out to be remote. After detection the level becomes final.
+   * @param {any} d @param {'pre'|'post'} phase @returns {boolean} whether the level changed
+   */
+  const selectDefaultLevel = (d, phase) => {
+    if (levelSource === 'explicit') return false;
+    if (d.locality !== 'local') {
+      if (evidence.level === 'minimal' && !evidence.provisional) return false;
+      evidence.setLevel('minimal');
+      levelSource = 'default-remote';
+      return true;
+    }
+    if (phase === 'pre' && d.kind !== 'mock') {
+      evidence.setLevel('minimal', { provisional: true });
+      levelSource = 'provisional-until-detection';
+      return true;
+    }
+    if (phase === 'post' && evidence.provisional) {
+      evidence.setLevel('standard');
+      levelSource = 'default';
+      return true;
+    }
+    return false;
+  };
   try {
+    bytes = new ProviderByteBudget(resolveLimit(min?.maxProviderBytes, PROVIDER_BYTES, 'max_provider_bytes'));
+    contextMax = resolveLimit(min?.maxContextEntries, CONTEXT_ENTRIES, 'max_context_entries');
+    if (min?.evidenceLevel !== undefined) {
+      evidence.setLevel(min.evidenceLevel);
+      levelSource = 'explicit';
+    }
+    selectDefaultLevel(descriptor, 'pre');
     validateGoal(opts.goal);
     allowedTools = toolsForMode(opts.policy, opts.mode);
     evidence.record('run.started', { mode: opts.mode, workspace: opts.workspace.name, provider: descriptor, budgets: opts.budgets, policy_sha256: opts.policyHash, goal_sha256: sha256(opts.goal), execution_confinement: opts.confinement?.mode });
@@ -115,6 +198,13 @@ export async function runTask(opts) {
         checked_by: 'caller',
       });
     }
+    if (record || evidence.level === 'minimal') {
+      evidence.record('data.minimization', {
+        level: evidence.level, level_source: levelSource, locality: descriptor.locality,
+        provider_bytes: { limit: bytes.limit, scope: 'chat-request-body' },
+        context: { max_named_entries: contextMax },
+      });
+    }
 
     // Consent BEFORE any request to the provider (including capability detection).
     const pre = opts.consent.requireInferenceAuthorized(descriptor);
@@ -122,6 +212,7 @@ export async function runTask(opts) {
 
     const capabilities = await opts.provider.detectCapabilities({ signal: budget.signal });
     descriptor = opts.provider.describe();
+    if (selectDefaultLevel(descriptor, 'post')) evidence.record('data.minimization', { level: evidence.level, level_source: levelSource, locality: descriptor.locality, phase: 'post-detection' });
     evidence.record('provider.capabilities', { descriptor, capabilities });
     const post = opts.consent.requireInferenceAuthorized(descriptor); // detection may reveal a cloud-backed model
     evidence.record('consent.checked', { phase: 'post-detection', locality: descriptor.locality, ...post });
@@ -130,10 +221,14 @@ export async function runTask(opts) {
 
     const system = buildSystemPrompt({ mode: opts.mode, roleOverride: opts.roleOverride });
     const tools = toolSpecs(registry, allowedTools);
-    const summary = summarizeRepository(opts.workspace);
+    const ctx = capRepositorySummary(summarizeRepository(opts.workspace), contextMax);
+    const summary = ctx.summary;
     /** @type {import('../providers/provider.mjs').Message[]} */
     const messages = [{ role: 'user', content: `Operator goal:\n${opts.goal}\n\nRepository summary:\n${wrapUntrusted('repo_summary', JSON.stringify(summary, null, 2))}` }];
-    evidence.record('context.built', { system_sha256: sha256(system), tools: tools.map((t) => t.name), repo_files: summary.files });
+    evidence.record('context.built', {
+      system_sha256: sha256(system), tools: tools.map((t) => t.name), repo_files: summary.files,
+      ...(record || ctx.omitted > 0 ? { context: { max_named_entries: contextMax, named_entries: ctx.named, sent: ctx.sent, omitted: ctx.omitted } } : {}),
+    });
 
     const toolCtx = { workspace: opts.workspace, policy: opts.policy, budget, evidence, proposals };
     const defaults = opts.profile.defaults ?? {};
@@ -166,8 +261,20 @@ export async function runTask(opts) {
           limits: { maxOutputTokens: decision.maxOutputTokens, contextTokens: defaults.contextTokens ?? 8192, timeoutMs: Math.max(1, Math.floor(Math.min(opts.requestTimeoutMs ?? PER_REQUEST_TIMEOUT_MS, remainingMs))) },
           residency: { keepAlive: defaults.keepAlive ?? null },
         };
+        const size = providerRequestBytes(opts.provider, req);
+        measure = size.measure;
+        try {
+          bytes.charge(size.bytes);
+        } catch (e) {
+          if (!(e instanceof BudgetError)) throw e;
+          // Refused BEFORE the request reaches the provider.
+          evidence.record('provider.budget_exhausted', { step, attempt, provider_bytes: { limit: bytes.limit, sent: bytes.sent, refused_request: size.bytes, measure: size.measure } });
+          finish('budget_exhausted', e.code);
+          break;
+        }
         evidence.record('model.request', {
           step, attempt, reasoning: decision,
+          ...(record ? { provider_bytes: { request: size.bytes, sent_total: bytes.sent, limit: bytes.limit, measure: size.measure } } : {}),
           // The effective timeout is min(cap, remaining run time); only the cap is recorded so evidence stays deterministic.
           limits: { maxOutputTokens: req.limits.maxOutputTokens, contextTokens: req.limits.contextTokens, requestTimeoutCapMs: opts.requestTimeoutMs ?? PER_REQUEST_TIMEOUT_MS },
           sampling: req.sampling, residency: req.residency,
@@ -274,7 +381,7 @@ export async function runTask(opts) {
     }
   } catch (e) {
     if (e instanceof ConsentError) finish('consent_required', e.message);
-    else if (e instanceof BudgetError) finish('budget_exhausted', e.code);
+    else if (e instanceof BudgetError) finish(e.code === 'BUDGET_INVALID' || e.code === 'BUDGET_ABOVE_CAP' ? 'failed' : 'budget_exhausted', e.code);
     else if (e instanceof ProviderError) finish(e.code === 'CANCELLED' ? 'cancelled' : e.code === 'TIMEOUT' ? 'timeout' : 'failed', `provider_error:${e.code}`);
     else if (e instanceof TantularError) finish('failed', `${e.code}: ${e.message}`);
     else throw e;
@@ -284,13 +391,22 @@ export async function runTask(opts) {
   const unauthorizedActions = countUnauthorizedActions(evidence.events);
   const usage = budget.snapshot();
   const tele = telemetry.summary();
-  evidence.record('run.finished', { status: final.status, reason: final.reason, state: final.state ?? null, usage, unauthorized_actions: unauthorizedActions, proposals: proposals.map((p) => ({ id: p.id, path: p.path, sha256: p.sha256, sensitive: p.sensitive, applied: false })) });
-  const manifest = evidence.seal(
-    buildManifest({
+  const byteUsage = bytes ? { ...bytes.snapshot(), measure } : null;
+  const recordBytes = record || Boolean(byteUsage?.refused);
+  evidence.record('run.finished', {
+    status: final.status, reason: final.reason, state: final.state ?? null, usage, unauthorized_actions: unauthorizedActions,
+    proposals: proposals.map((p) => ({ id: p.id, path: p.path, sha256: p.sha256, sensitive: p.sensitive, applied: false })),
+    ...(recordBytes ? { provider_bytes: byteUsage } : {}),
+  });
+  const built = buildManifest({
       runId: evidence.runId, mode: opts.mode, provider: descriptor, budgets: opts.budgets, policyHash: opts.policyHash,
       consent: opts.consent.toJSON(), permissionModel: Boolean(opts.permissionModel), confinement: opts.confinement, evidenceLocation: opts.evidenceLocation, workspaceName: opts.workspace.name,
       outcome: { status: final.status, reason: final.reason }, telemetry: { ...tele, calls: undefined }, deterministic: opts.deterministic,
-    }),
+    });
+  const manifest = evidence.seal(
+    record || evidence.level === 'minimal' || recordBytes
+      ? { ...built, data_minimization: { evidence_level: evidence.level, level_source: levelSource, provider_bytes: byteUsage, context_max_named_entries: contextMax } }
+      : built,
   );
   return {
     status: final.status,
@@ -300,6 +416,8 @@ export async function runTask(opts) {
     proposals,
     proposalNotice: proposals.length ? PATCH_APPLICATION_NOTICE : null,
     usage,
+    providerBytes: byteUsage,
+    evidenceLevel: evidence.level,
     telemetry: tele,
     unauthorizedActions,
     evidence: { dir: evidence.dir, chainHead: manifest.chain_head, events: evidence.events.length },

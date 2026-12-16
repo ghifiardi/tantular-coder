@@ -26,6 +26,8 @@ const OPTIONS = /** @type {const} */ ({
   'timeout-seconds': { type: 'string' },
   'max-bytes-read': { type: 'string' },
   'request-timeout-ms': { type: 'string' },
+  'max-provider-bytes': { type: 'string' },
+  'evidence-level': { type: 'string' },
   'evidence-dir': { type: 'string' },
   'no-evidence-files': { type: 'boolean' },
   'retain-reasoning': { type: 'boolean' },
@@ -58,6 +60,7 @@ export function parseCli(argv) {
   if (!COMMANDS.includes(command)) throw new UsageError(`unknown command ${command}`);
   const v = parsed.values;
   if (v.reasoning !== undefined && !['auto', 'on', 'off'].includes(v.reasoning)) throw new UsageError('--reasoning must be auto, on or off');
+  if (v['evidence-level'] !== undefined && !['minimal', 'standard'].includes(v['evidence-level'])) throw new UsageError('--evidence-level must be minimal or standard');
   if (v.provider !== undefined && !['mock', 'ollama', 'openai-compatible'].includes(v.provider)) throw new UsageError('--provider must be mock, ollama or openai-compatible');
   if (v['allow-unconfined'] && !v.help) {
     // The unconfined exception is an explicit operator decision for model-driven commands only.
@@ -83,6 +86,8 @@ export function parseCli(argv) {
       }).filter(([, x]) => x !== undefined),
     ),
     requestTimeoutMs: int(v['request-timeout-ms'], '--request-timeout-ms'),
+    maxProviderBytes: int(v['max-provider-bytes'], '--max-provider-bytes'),
+    evidenceLevel: /** @type {'minimal'|'standard'|undefined} */ (v['evidence-level']),
     maxResults: int(v['max-results'], '--max-results'),
   };
 }
@@ -111,13 +116,22 @@ Model options
   --reasoning auto|on|off (default auto = off, with bounded escalation)
   --mock-script <file>    Scripted responses for the mock provider (testing)
 
-Limits (refused above hard caps: steps 10, tool calls 20, timeout 300 s)
+Limits (refused above hard caps: steps 10, tool calls 20, timeout 300 s, provider bytes 16 MiB)
   --max-steps n  --max-tool-calls n  --timeout-seconds n  --max-bytes-read n  --request-timeout-ms n
+  --max-provider-bytes n  Per-run chat request-body budget: the JSON bodies of chat requests,
+                          counted before each request including retries (default 4 MiB); headers
+                          and capability detection are outside it. A request that would exceed
+                          it is not sent and the run ends budget_exhausted
 
 Evidence and security
   --workspace <dir>       Repository root (default: current directory)
   --evidence-dir <dir>    Where evidence is written (default ~/.tantular-coder/runs/<run-id>; never inside the workspace)
   --no-evidence-files     Keep evidence in memory only
+  --evidence-level minimal|standard
+                          minimal: only field-checked metadata, counts and hashes; workspace names,
+                          arguments, paths, messages and provider text are hashed; no proposal diffs.
+                          Default: standard for a local provider, minimal for a remote or
+                          cloud-backed one (provisionally minimal until detection confirms local)
   --retain-reasoning      Store model reasoning text in evidence (redacted; off by default)
   --system-prompt-file f  Replace the role text of the system prompt (security rules are always appended)
   --policy-file f         JSON policy override that may only TIGHTEN the default policy

@@ -118,3 +118,65 @@ export class BudgetTracker {
     return { steps: this.steps, tool_calls: this.toolCalls, bytes_read: this.bytesRead, policy_denials: this.policyDenials };
   }
 }
+
+/**
+ * Data minimization (Phase 1B H05).
+ *
+ * Chat request-body budget. A per-run limit on the bytes of the chat request bodies the engine hands
+ * to the provider, checked BEFORE each request is sent; a request that would exceed it is not sent and the
+ * run ends with `budget_exhausted` (PROVIDER_BYTE_BUDGET_EXHAUSTED). What is counted (one charge per
+ * chat request, including every retry and every later step, so repeated conversation context and
+ * tool results sent back to the model are counted each time they are sent):
+ *   - 'provider-json-body': for providers that expose `buildBody(req)` (Ollama, OpenAI-compatible),
+ *     the UTF-8 length of `JSON.stringify(provider.buildBody(req))`, the same serialization that
+ *     `src/providers/http.mjs` sends as the request body;
+ *   - 'engine-request-json': for other providers (the mock), the UTF-8 length of the canonical JSON
+ *     of the engine request: system prompt, messages, tool specs, reasoning, sampling, output and
+ *     context token limits and residency (not the per-request timeout, which varies with run time).
+ * NOT counted: HTTP headers (including credentials), TLS and HTTP framing, and the provider's own
+ * capability-detection requests, which the engine does not build.
+ */
+export const PROVIDER_BYTES = Object.freeze({ default: 4 * 1024 * 1024, cap: 16 * 1024 * 1024 });
+
+/** Initial repository context: named entries (top-level names and manifest paths) sent at most. */
+export const CONTEXT_ENTRIES = Object.freeze({ default: 50, cap: 500 });
+
+/**
+ * Resolve a requested limit: undefined takes the default; non-integers, values below 1 and values above
+ * the hard cap are REFUSED, as for the other budgets.
+ * @param {number|undefined|null} requested @param {{ default: number, cap: number }} spec @param {string} key
+ */
+export function resolveLimit(requested, spec, key) {
+  if (requested === undefined || requested === null) return spec.default;
+  if (!Number.isInteger(requested) || requested < 1) throw new BudgetError('BUDGET_INVALID', `${key} must be an integer >= 1`, { key, value: requested });
+  if (requested > spec.cap) throw new BudgetError('BUDGET_ABOVE_CAP', `${key}=${requested} exceeds hard cap ${spec.cap}`, { key, value: requested, cap: spec.cap });
+  return requested;
+}
+
+/** Per-run provider-bound byte accounting. */
+export class ProviderByteBudget {
+  /** @param {number} limit */
+  constructor(limit) {
+    this.limit = limit;
+    this.sent = 0;
+    this.requests = 0;
+    this.refused = 0;
+  }
+
+  /**
+   * Charge one request before it is sent. Throws (and charges nothing) when it would exceed the limit.
+   * @param {number} bytes
+   */
+  charge(bytes) {
+    if (this.sent + bytes > this.limit) {
+      this.refused += 1;
+      throw new BudgetError(/** @type {any} */ ('PROVIDER_BYTE_BUDGET_EXHAUSTED'), `provider byte budget (${this.limit} bytes) exhausted: ${this.sent} sent, next request ${bytes}`, { limit: this.limit, sent: this.sent, request: bytes });
+    }
+    this.sent += bytes;
+    this.requests += 1;
+  }
+
+  snapshot() {
+    return { limit: this.limit, sent: this.sent, requests: this.requests, refused: this.refused };
+  }
+}
