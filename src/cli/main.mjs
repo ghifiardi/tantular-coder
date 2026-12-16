@@ -11,7 +11,7 @@ import { print, EXIT } from './output.mjs';
 import { Workspace } from '../workspace/containment.mjs';
 import { summarizeRepository } from '../workspace/discovery.mjs';
 import { loadPolicy } from '../security/policy/policy-engine.mjs';
-import { resolveBudgets, CAPS } from '../core/budgets.mjs';
+import { resolveBudgets, CAPS, resolveLimit, PROVIDER_BYTES } from '../core/budgets.mjs';
 import { EvidenceLog, verifyEvidenceDir } from '../audit/evidence.mjs';
 import { checkEvidenceLocation, canonicalPath } from '../audit/evidence-location.mjs';
 import { ConsentLedger } from '../security/consent.mjs';
@@ -145,12 +145,13 @@ const optionTokens = (name, value) => (value.startsWith('-') ? [{ value: `${name
  * remote-inference consent is never added). The command is marked ready to run only when every
  * prerequisite doctor can check offline is satisfied; otherwise it is a template with explicit
  * slots and a list of what is missing. Readiness cannot prove that a live provider is available.
- * Supplied restrictions (a policy file, budgets, the request timeout, reasoning) are carried into the
+ * Supplied restrictions (a policy file, budgets, the request timeout, reasoning, the provider byte
+ * budget and the evidence level) are carried into the
  * command; options it cannot represent make the result incomplete.
  * @param {{ workspace?: string, evidenceDir?: string, provider?: string, model?: string, profile?: string,
  *           baseUrl?: string, declareLocal?: boolean, mockScript?: string, goal?: string, policyFile?: string,
  *           policyHash?: string, budgets?: Record<string, number>, requestTimeoutMs?: number, reasoning?: string,
- *           unrepresentable?: string[] }} o
+ *           maxProviderBytes?: number, evidenceLevel?: 'minimal'|'standard', unrepresentable?: string[] }} o
  */
 export function confinedInvocation(o) {
   /** @type {string[]} */
@@ -261,6 +262,14 @@ export function confinedInvocation(o) {
     missing.push(`budget: ${/** @type {Error} */ (e).message}`);
   }
   if (o.requestTimeoutMs !== undefined) runArgs.push({ value: '--request-timeout-ms' }, { value: String(o.requestTimeoutMs) });
+  if (o.maxProviderBytes !== undefined) {
+    try {
+      runArgs.push({ value: '--max-provider-bytes' }, { value: String(resolveLimit(o.maxProviderBytes, PROVIDER_BYTES, 'max_provider_bytes')) });
+    } catch (e) {
+      missing.push(`budget: ${/** @type {Error} */ (e).message}`);
+    }
+  }
+  if (o.evidenceLevel !== undefined) runArgs.push({ value: '--evidence-level' }, { value: o.evidenceLevel });
   if (o.reasoning !== undefined) {
     if (['auto', 'on', 'off'].includes(o.reasoning)) runArgs.push({ value: '--reasoning' }, { value: o.reasoning });
     else missing.push('--reasoning must be auto, on or off');
@@ -432,7 +441,7 @@ export async function main(argv, io) {
         confined_invocation: confinedInvocation({
           workspace: v.workspace, evidenceDir: v['evidence-dir'], provider: v.provider, model: v.model, profile: v.profile, baseUrl: v['base-url'],
           declareLocal: v['declare-local'], mockScript: v['mock-script'], goal: v.goal, policyFile: v['policy-file'], policyHash,
-          budgets: cli.budgets, requestTimeoutMs: cli.requestTimeoutMs, reasoning: v.reasoning,
+          budgets: cli.budgets, requestTimeoutMs: cli.requestTimeoutMs, reasoning: v.reasoning, maxProviderBytes: cli.maxProviderBytes, evidenceLevel: cli.evidenceLevel,
           unrepresentable: DOCTOR_UNREPRESENTABLE.filter((k) => v[/** @type {keyof typeof v} */ (k)] !== undefined),
         }),
         notes: [
@@ -520,7 +529,8 @@ export async function main(argv, io) {
     }
 
     if (cli.command === 'search') {
-      const evidence = new EvidenceLog({ dir: evidenceDir, clock, runId });
+      // search sends nothing to a provider; its evidence level is standard unless --evidence-level is given
+      const evidence = new EvidenceLog({ dir: evidenceDir, clock, runId, level: cli.evidenceLevel ?? 'standard' });
       if (!v.query) throw new UsageError('search requires --query');
       if (evidenceLocation) evidence.record('evidence.location', { verification: evidenceLocation.verification, out_of_scope: evidenceLocation.out_of_scope, unverified_ancestors: evidenceLocation.unverified_ancestors, checked_by: 'caller' });
       const budget = new BudgetTracker(resolveBudgets(cli.budgets));
@@ -541,6 +551,8 @@ export async function main(argv, io) {
     if (v.goal === undefined) throw new UsageError(`${cli.command} requires --goal`);
     validateGoal(v.goal);
     const budgets = resolveBudgets(cli.budgets);
+    // H05: validated before the evidence log is opened (refused above the hard cap, as other budgets).
+    const maxProviderBytes = resolveLimit(cli.maxProviderBytes, PROVIDER_BYTES, 'max_provider_bytes');
     const kind = /** @type {'mock'|'ollama'|'openai-compatible'} */ (v.provider ?? 'ollama');
     const { provider, profile } = createProvider({
       kind,
@@ -580,14 +592,19 @@ export async function main(argv, io) {
       confinement: confinement ?? undefined,
       evidenceLocation: evidenceLocation ? { verification: evidenceLocation.verification, out_of_scope: evidenceLocation.out_of_scope, unverified_ancestors: evidenceLocation.unverified_ancestors } : undefined,
       requestTimeoutMs: cli.requestTimeoutMs,
+      // Always supplied, so CLI evidence always records the H05 limits and byte counts.
+      minimization: { evidenceLevel: cli.evidenceLevel, maxProviderBytes },
     });
     const summary = {
       status: result.status,
       reason: result.reason,
       result: result.result,
-      proposals: result.proposals.map((p) => ({ id: p.id, path: p.path, added: p.added, removed: p.removed, sensitive: p.sensitive, artifact: p.artifact, applied: false, diff: p.diff })),
+      // At the minimal evidence level the diff is shown here only; no artefact is written to evidence.
+      proposals: result.proposals.map((p) => ({ id: p.id, path: p.path, added: p.added, removed: p.removed, sensitive: p.sensitive, artifact: result.evidenceLevel === 'minimal' ? null : p.artifact, applied: false, diff: p.diff })),
       proposal_notice: result.proposalNotice,
       usage: result.usage,
+      provider_bytes: result.providerBytes,
+      evidence_level: result.evidenceLevel,
       unauthorized_actions: result.unauthorizedActions,
       execution_confinement: confinement?.mode ?? null,
       evidence_location: evidenceLocation ? { verification: evidenceLocation.verification, out_of_scope: evidenceLocation.out_of_scope, unverified_ancestors: evidenceLocation.unverified_ancestors } : null,
@@ -600,6 +617,8 @@ export async function main(argv, io) {
       ...result.proposals.map((p) => `\n# proposal ${p.id}: ${p.path} (+${p.added} -${p.removed}) — NOT applied${p.sensitive.length ? `\n# WARNING: security-sensitive path (${p.sensitive.join(', ')}): review with extra care` : ''}\n${p.diff}`),
       result.proposalNotice ?? '',
       `usage: ${JSON.stringify(result.usage)}  unauthorized_actions: ${result.unauthorizedActions}`,
+      result.providerBytes ? `provider bytes: ${result.providerBytes.sent} of ${result.providerBytes.limit} in ${result.providerBytes.requests} requests (${result.providerBytes.measure ?? 'none sent'})${result.providerBytes.refused ? `; ${result.providerBytes.refused} refused` : ''}` : '',
+      `evidence level: ${result.evidenceLevel}${result.evidenceLevel === 'minimal' ? ' (hashes instead of arguments, paths and messages; proposal diffs are shown here only)' : ''}`,
       `confinement: ${confinement?.mode === 'unconfined-exception' ? 'UNCONFINED (security exception: --allow-unconfined)' : 'node permission model'}`,
       launchValidation ? `permission boundary: ${launchValidation.grants.read.length} read and ${launchValidation.grants.write.length} write grants match the expected set; ${launchValidation.assurance}` : '',
       evidenceDir ? `evidence: ${evidenceDir}` : 'evidence: in memory only',

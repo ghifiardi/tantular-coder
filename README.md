@@ -90,6 +90,40 @@ grants cannot be inspected: the run says so before it starts and records it in t
 
 The procedure for a local live run is in [`docs/guides/live-smoke.md`](docs/guides/live-smoke.md).
 
+### Data minimization
+
+- **Initial context.** The first request names at most 50 repository entries (top-level names, then
+  manifest paths). Beyond that it sends only the number of omitted entries.
+- **Chat request-body budget.** `--max-provider-bytes n` limits the total size of the chat request
+  bodies sent to the provider during one run. The default is 4 MiB; values above the 16 MiB hard cap
+  are refused.
+  - Every request is counted before it is sent: retries, tool results sent back to the model, and
+    the conversation context repeated in each request.
+  - A request that would exceed the budget is not sent, and the run ends `budget_exhausted`.
+  - For Ollama and OpenAI-compatible providers, the count is the size of the JSON request body.
+    HTTP headers and the provider's own capability-detection requests are not counted.
+  - The limit and the bytes sent are recorded in the evidence.
+- **Evidence level.** `--evidence-level minimal|standard` sets how much detail the evidence keeps.
+  - `minimal` keeps only metadata that passes a check on its field (permitted values or a validated
+    shape), plus counts and hashes. Everything else is hashed: the workspace directory name, tool
+    arguments, rationales, paths, messages, error texts and raw provider text. Proposal diffs are not
+    written to the evidence directory; they appear only in the command output.
+  - Runs with a remote or cloud-backed provider default to `minimal`; other runs default to
+    `standard`. Until capability detection confirms that a provider is local, events are recorded at
+    `minimal`, so a provider found to be cloud-backed never has earlier events at `standard`.
+  - A hash of a guessable value, such as a file path, can be confirmed by guessing. `minimal` keeps
+    plaintext out of the evidence; it does not make such values secret.
+
+**Retention.** Tantular Coder never deletes evidence automatically. Evidence directories, including
+`minimal` ones, describe what was sent to a model and may still contain redacted excerpts at
+`standard`. We recommend that operators:
+- keep each run's directory only as long as it is needed for review or audit, for example until its
+  proposals are reviewed, and no longer than their organization's retention policy allows;
+- delete expired directories themselves, after copying anything needed for audit, including
+  `manifest.json` and its chain head;
+- store evidence with the same access controls as the repository it describes;
+- prefer `minimal` for anything kept long-term or shared.
+
 ## ZAYA through a Bifrost gateway
 
 The built-in profile `zaya-1.5-8b-diffusion-bifrost` describes one remote route: ZAYA1.5-8B-Diffusion
