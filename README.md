@@ -1,13 +1,22 @@
 # Tantular Coder
 
 Tantular Coder is an **experimental**, local-first, security-first agentic software-engineering
-engine. In this baseline (released as `v0.1.0-alpha`; development version `0.2.0-alpha.1`), a language model can *read* a repository
-through a small set of authorized tools. It then produces an analysis, a schema-validated
+engine. In the published prerelease [`v0.2.0-alpha.1`](https://github.com/ghifiardi/tantular-coder/releases/tag/v0.2.0-alpha.1)
+(package version `0.2.0-alpha.1`, tagged at `3be69d4`; the preceding prerelease is `v0.1.0-alpha`), a
+language model can *read* a repository through a small set of authorized tools. It then produces an analysis, a schema-validated
 implementation plan, or patch **proposals** for human review.
 
 > **Status: alpha research baseline. Not production-ready.** It has been validated offline with
-> scripted mock models, plus one minimal local live smoke test. See
-> [`docs/PHASE_1A_IMPLEMENTATION.md`](docs/PHASE_1A_IMPLEMENTATION.md).
+> scripted mock models, plus two limited, owner-authorized live exercises: one minimal local smoke
+> test (see [`docs/PHASE_1A_IMPLEMENTATION.md`](docs/PHASE_1A_IMPLEMENTATION.md)) and one ZAYA pilot
+> through a Bifrost gateway (see [below](#zaya-through-a-bifrost-gateway)). Neither measures
+> reliability.
+
+**Milestones in this prerelease.** Phase 1B milestones H01–H04 are accepted: each passed independent
+review and was merged. Acceptance of a milestone is not closure of the related threat. The
+permission-grant, evidence-location and path-identity threats (T24–T26) and secret leakage (T5) stay
+**partial**, with the limitations listed in [`docs/SECURITY-MODEL.md`](docs/SECURITY-MODEL.md) §4b
+and §5. H05 and later milestones are not part of this prerelease.
 
 ## What it does and does not do
 
@@ -50,7 +59,7 @@ does not represent, such as `--system-prompt-file` or consent flags, make it inc
 `doctor` also reports the exact grant set (`confined_invocation.grants`) and the permission flags it
 was itself started with (`launch_configuration`).
 
-**Launch validation (since H03, pending independent review).** A confined `analyze`, `plan` or
+**Launch validation (since H03).** A confined `analyze`, `plan` or
 `propose` enumerates the permission flags from the command line and `NODE_OPTIONS` before any
 evidence or provider work, and refuses grants that differ from the exact expected set: read the
 installation, the workspace, the evidence directory (or exactly the default evidence root) and each
@@ -80,8 +89,34 @@ default `~/.tantular-coder/runs/<run-id>`) for each run. Under `--permission`, p
 grants cannot be inspected: the run says so before it starts and records it in the evidence.
 
 The procedure for a local live run is in [`docs/guides/live-smoke.md`](docs/guides/live-smoke.md).
-The deployment-specific ZAYA profile for a Bifrost gateway (remote inference) is described in
+
+## ZAYA through a Bifrost gateway
+
+The built-in profile `zaya-1.5-8b-diffusion-bifrost` describes one remote route: ZAYA1.5-8B-Diffusion
+behind a Bifrost gateway. The full procedure is in
 [`docs/guides/zaya-bifrost.md`](docs/guides/zaya-bifrost.md).
+
+- **Explicit opt-in.** The profile is used only when named with `--profile`. No model ID activates
+  it automatically.
+- **Pinned model ID.** It supplies `Zyphra/Zyphra/ZAYA1.5-8B-Diffusion`; any other `--model` is
+  refused.
+- **Remote consent required.** It is classified remote for every base URL, so every run needs
+  `--allow-remote-inference`.
+- **Operator inputs.** You supply the gateway URL (`--base-url`) and the *name* of the environment
+  variable that holds the Bearer key (`--api-key-env`). The profile holds neither.
+- **Selecting the profile does not verify the endpoint.** The base URL is not checked against the
+  verified deployment. Pointing it at that deployment is the operator's responsibility.
+
+**What the live pilot showed.** One owner-authorized pilot ran against that deployment:
+
+- one probe request returned a structured native tool call;
+- one confined read-and-propose run on a disposable repository completed and proposed a one-line
+  patch. After the owner authorized applying it to that repository, all three of its tests passed.
+
+The live pilot used the H03 baseline with a local profile adjustment. The shipped built-in profile
+was verified with offline loopback tests, not with a live run. The pilot is one run. It does not
+establish broader reliability, and no context limit, model revision, reasoning control or decoding
+mode was measured; the profile's values for those are conservative defaults.
 
 ## Checks
 
