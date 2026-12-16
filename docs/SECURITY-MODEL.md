@@ -1,9 +1,17 @@
 # Tantular Coder security model
 
 This document describes what Tantular Coder defends against, how each defense is enforced, and which
-automated test exercises it. It applies to release `v0.1.0-alpha` (package version `0.1.0-phase1a`).
+automated test exercises it. It applies to the published prerelease
+[`v0.2.0-alpha.1`](https://github.com/ghifiardi/tantular-coder/releases/tag/v0.2.0-alpha.1) (package
+version `0.2.0-alpha.1`, tagged at `3be69d4`). The preceding prerelease is `v0.1.0-alpha` (package
+version `0.1.0-phase1a`, tagged at `750f917`).
 §4b records the Phase 1B H00 threat-model refresh. Controls marked *planned* there are **not
 implemented**.
+
+Phase 1B milestones H01–H04 are **accepted** and included in `v0.2.0-alpha.1`: each passed
+independent review and was merged. Acceptance of a milestone is **not** closure of a threat. A threat
+keeps the status given in §4b, and the limitations in §5 still apply. H05 and later milestones are
+not part of this prerelease.
 
 > **Scope of claims.** Passing the tests below shows that the listed controls behave as specified on
 > the listed scenarios. It does **not** prove complete resistance to prompt injection, to a
@@ -70,7 +78,7 @@ live model is available. Without `--evidence-dir`, the printed grant covers the 
 evidence root, including earlier runs. `--require-permission-model` can additionally be used for
 `summary` and `search`.
 
-**Launch-configuration validation (H03, pending independent review).** Before any policy,
+**Launch-configuration validation (H03).** Before any policy,
 workspace, evidence or provider work, a confined `analyze`, `plan` or `propose` enumerates every
 permission-related flag from `process.execArgv` and `NODE_OPTIONS` and compares the filesystem
 grants with an exact expected set:
@@ -236,18 +244,18 @@ All T1–T23 controls are **implemented** as described in §4, except:
 
 | # | Status | Reason |
 |---|---|---|
-| T3 | partial | Since H02 the home-directory and ancestor refusal compares on-disk identity (T26). Pending independent review; the limits in §5 apply. |
-| T5 | partial | Redaction is pattern-based; unusual secret formats can pass (L3; planned H04). |
-| T10 | partial | Since H02 the evidence location is checked by on-disk identity and evidence is only written to a fresh directory (T25, T26; pending independent review). Verification has gaps (T27). |
-| T22 | partial | Required by default for CLI model commands since H01, but not enforced for direct engine invocation and waivable by the recorded `--allow-unconfined` exception. Since H03 the launch grants of confined CLI model commands are validated (T24; pending independent review); effective runtime permissions are not enumerated (L2). |
+| T3 | partial | Since H02 the home-directory and ancestor refusal compares on-disk identity (T26). H02 is accepted; the threat stays partial because the limits in §5 apply. |
+| T5 | partial | Redaction is pattern-based. H04 (accepted) added credential formats, encoded copies and credential-file denials; unknown formats, split secrets and double encodings can still pass (L3). T5 is not closed. |
+| T10 | partial | Since H02 the evidence location is checked by on-disk identity and evidence is only written to a fresh directory (T25, T26; H02 is accepted, and both threats stay partial). Verification has gaps (T27). |
+| T22 | partial | Required by default for CLI model commands since H01, but not enforced for direct engine invocation and waivable by the recorded `--allow-unconfined` exception. Since H03 the launch grants of confined CLI model commands are validated (T24; H03 is accepted, and the threat stays partial); effective runtime permissions are not enumerated (L2). |
 
 ### New and revised threats
 
 | # | Threat | Current state | Status | Planned control (milestone) | Tests |
 |---|---|---|---|---|---|
-| T24 | Over-broad, unrelated or unexpected permission grants at launch, including grants supplied through `NODE_OPTIONS` and wildcard grants | Implemented in H03, **pending independent review**, for confined CLI model commands: grants from `execArgv` and `NODE_OPTIONS` are enumerated and must equal the exact expected set (rule IDs `permission-grant-unparseable`, `permission-grant-unexpected`, `permission-grant-missing`), before any evidence or provider work; prohibited capability flags and configuration-file sources are refused; `process.permission.has()` probes cross-check expected and sensitive paths; doctor reports the grant set. Each input file must be an existing regular file. Validated for Node 22.17.0 only. Complete verification of effective runtime permissions is **not** claimed; direct engine callers and non-model commands are not validated | partial | Independent review of H03; Ubuntu and macOS CI; re-validation on each Node upgrade; engine-side corroboration for direct callers (separate decision) | `integration/cli` H03 grant matrix; `integration/confinement` and `security/evidence-location` exact-grant launches |
-| T25 | Unsafe evidence location: filesystem root, home directory, ancestors, a pre-populated directory, a symlinked or group- or world-writable parent | Implemented in H02, **pending independent review**: evidence-location rules with refusal rule IDs, mandatory and fail-closed, enforced before any provider work; no symbolic link anywhere in the path and no group- or world-writable ancestor, without exceptions. Under the permission model, ancestors outside the grants are out of scope (scoped verification, disclosed before work and recorded in evidence and manifest). The writer starts a log only in a new or empty, owned, non-symlinked directory and creates its files exclusively (cooperating writers). Point-in-time checks (TOCTOU) | partial | Independent review of H02; ancestor coverage inside confined runs depends on grant design (H03) | `security/evidence-location` lifecycle, scope and CLI tests |
-| T26 | Path identity on case-insensitive file systems for operator-supplied paths (workspace root, evidence directory) | Implemented in H02, **pending independent review**: on-disk identity from the native realpath plus device and inode comparison where metadata is readable, in the CLI evidence check and in workspace containment; no case or Unicode folding. Precondition was an operator-supplied path; not reachable by model output or repository content | partial | Independent review of H02. Residual: filesystems whose native realpath does not return the on-disk name (for example case-folding directories on Linux) rely on the device and inode comparison, which the permission model can block | `security/evidence-location` identity tests (case and Unicode cases run only where the test filesystem folds names; otherwise skipped with the reason) |
+| T24 | Over-broad, unrelated or unexpected permission grants at launch, including grants supplied through `NODE_OPTIONS` and wildcard grants | Implemented in H03 (accepted; the threat is **not** closed) for confined CLI model commands: grants from `execArgv` and `NODE_OPTIONS` are enumerated and must equal the exact expected set (rule IDs `permission-grant-unparseable`, `permission-grant-unexpected`, `permission-grant-missing`), before any evidence or provider work; prohibited capability flags and configuration-file sources are refused; `process.permission.has()` probes cross-check expected and sensitive paths; doctor reports the grant set. Each input file must be an existing regular file. Validated for Node 22.17.0 only. Complete verification of effective runtime permissions is **not** claimed; direct engine callers and non-model commands are not validated | partial | Re-validation on each Node upgrade; engine-side corroboration for direct callers (separate decision) | `integration/cli` H03 grant matrix; `integration/confinement` and `security/evidence-location` exact-grant launches |
+| T25 | Unsafe evidence location: filesystem root, home directory, ancestors, a pre-populated directory, a symlinked or group- or world-writable parent | Implemented in H02 (accepted; the threat is **not** closed): evidence-location rules with refusal rule IDs, mandatory and fail-closed, enforced before any provider work; no symbolic link anywhere in the path and no group- or world-writable ancestor, without exceptions. Under the permission model, ancestors outside the grants are out of scope (scoped verification, disclosed before work and recorded in evidence and manifest). The writer starts a log only in a new or empty, owned, non-symlinked directory and creates its files exclusively (cooperating writers). Point-in-time checks (TOCTOU) | partial | None scheduled. Residual: ancestor coverage inside confined runs is bounded by the exact grant set (H03), and the checks are point-in-time | `security/evidence-location` lifecycle, scope and CLI tests |
+| T26 | Path identity on case-insensitive file systems for operator-supplied paths (workspace root, evidence directory) | Implemented in H02 (accepted; the threat is **not** closed): on-disk identity from the native realpath plus device and inode comparison where metadata is readable, in the CLI evidence check and in workspace containment; no case or Unicode folding. Precondition was an operator-supplied path; not reachable by model output or repository content | partial | None scheduled. Residual: filesystems whose native realpath does not return the on-disk name (for example case-folding directories on Linux) rely on the device and inode comparison, which the permission model can block | `security/evidence-location` identity tests (case and Unicode cases run only where the test filesystem folds names; otherwise skipped with the reason) |
 | T27 | Evidence verification completeness | Verification does not require a complete, sealed run record and does not bind every manifest field, so some removals and manifest edits are not detected. Precondition: write access to the evidence directory | planned (H06) | Require a sealed final event and a manifest; bind the manifest digest into the chain and signature | `unit/evidence` (current coverage); planned: completeness tests |
 | T28 | Deletion or substitution of a whole run | Not detected | planned (H06) | Signing and a separate local run ledger, both within the local trust boundary. Independent commitment outside that boundary is separately authorized. Without that commitment, the risk stays residual | planned: deletion and substitution tests |
 | T29 | Misleading but well-formed model output (a plausible but wrong report, plan or proposal) | Proposals are never applied; plans are checked structurally; human review is required | accepted | Human review is the control. H07 and H10 measure the rate on live models | none by design |
@@ -270,6 +278,10 @@ All T1–T23 controls are **implemented** as described in §4, except:
 - **Locality classification relies on signals.** A loopback proxy that forwards to a cloud service
   without exposing cloud markers would be classified as local, unless its profile declares
   otherwise. Operators must not point Tantular Coder at forwarding proxies they do not control.
+- **A deployment-specific profile does not verify its endpoint.** The built-in
+  `zaya-1.5-8b-diffusion-bifrost` profile is explicit opt-in, pins its model ID and always requires
+  remote-inference consent. The base URL remains an operator input and is not checked against the
+  deployment that was verified. See `docs/guides/zaya-bifrost.md`.
 - **No network permission in Node 22.** Egress control is application-level (a single choke point
   and an origin allowlist).
 - **ReDoS heuristics are not proofs.** Regex search rejects common catastrophic shapes. The literal
@@ -277,9 +289,16 @@ All T1–T23 controls are **implemented** as described in §4, except:
 - **Regex secret patterns and the denylist are reviewed manually.** No fuzzing campaign has been
   run.
 - **Live evaluation is minimal and not adversarial.** All mandatory tests use scripted mock
-  responses. One owner-authorized live smoke test (local `qwen3.5:9b`; analyze and propose on a
-  benign synthetic fixture; n = 1 each) is the only live evidence. Injection, planted-secret and
-  unauthorized-access scenarios have been validated offline only.
+  responses. Two owner-authorized live exercises are the only live evidence. The first is a smoke
+  test with local `qwen3.5:9b`: analyze and propose on a benign synthetic fixture, n = 1 each. The
+  second is a pilot of ZAYA1.5-8B-Diffusion through a Bifrost gateway (remote inference): one
+  structured native tool-call probe, and one confined read-and-propose run on a disposable
+  repository, whose proposed one-line patch passed all three of that repository's tests after
+  owner-authorized application. The pilot used the H03 baseline with a local profile adjustment; the
+  shipped built-in profile was verified with offline loopback tests only. Neither exercise
+  establishes reliability, and no context limit, model revision, reasoning control or decoding mode
+  was measured for the ZAYA deployment. Injection, planted-secret and unauthorized-access scenarios
+  have been validated offline only.
 - **The Node permission model is mandatory only at the CLI.** Since H01, `analyze`, `plan` and
   `propose` require it by default, unless the operator uses the recorded `--allow-unconfined`
   exception. Direct programmatic invocation of the engine is not covered. L1 is therefore
@@ -292,7 +311,7 @@ All T1–T23 controls are **implemented** as described in §4, except:
   other Node versions, and must be re-validated on every Node upgrade. On Node 22.17 some grant
   orders across top-level directories expose a listing of `/`; affected launches are refused rather
   than corrected. `summary`, `search`, the `--allow-unconfined` exception and direct engine callers
-  are not validated. Pending independent review.
+  are not validated. H03 is accepted; these limits remain.
 - **Evidence is tamper-evident but not independently anchored.** The hash chain detects edits to
   the events file, but not wholesale replacement or deletion of an evidence directory.
 - **Path identity and evidence location are point-in-time checks (H02).** Workspace and evidence
@@ -300,7 +319,7 @@ All T1–T23 controls are **implemented** as described in §4, except:
   T26). These checks cannot exclude a local attacker who changes the filesystem between the check
   and the write, or who substitutes files in the evidence directory after a run has started. Under
   the permission model, ancestors outside the grants are not inspected (scoped verification,
-  disclosed and recorded). Pending independent review.
+  disclosed and recorded). H02 is accepted; these limits remain.
 - **Evidence verification is incomplete.** It does not require a complete, sealed run record, and
   does not bind every manifest field (T27; planned H06).
 - **Generated-code execution is disabled**, so functional correctness is not measured.
