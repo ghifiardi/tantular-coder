@@ -776,6 +776,65 @@ test('H05 R3 regression: capability keys that reuse schema names elsewhere are h
   assert.equal(verifyEvidenceDir(std.evidenceDir).ok, true);
 });
 
+test('H05 follow-up regression: an invalid minimization limit fails the run at the selected evidence level (explicit minimal, remote default); standard is preserved', async () => {
+  const wsName = `ws-${WS_CANARY}`;
+  const scope = { endpointHost: '127.0.0.1:11434', model: 'synthetic:cloud', note: `scope text ${WS_CANARY}` };
+  const run = async (/** @type {any} */ minimization, /** @type {boolean} */ remote) => runH05({
+    files: { 'src/a.js': `export const a = 1; // ${WS_CANARY}\n` }, wsName, persist: true, minimization,
+    ...(remote ? { provider: new RemoteMockH05({ script: [{ response: { content: 'ok' } }] }) } : { script: [{ response: { content: 'ok' } }] }),
+    grants: [{ kind: 'remote-inference', scope }],
+  });
+  /** @type {[string, number, string][]} */
+  const invalid = [
+    ['maxProviderBytes', 0, 'BUDGET_INVALID'],
+    ['maxContextEntries', 0, 'BUDGET_INVALID'],
+    ['maxProviderBytes', PROVIDER_BYTES.cap + 1, 'BUDGET_ABOVE_CAP'],
+    ['maxContextEntries', CONTEXT_ENTRIES.cap + 1, 'BUDGET_ABOVE_CAP'],
+  ];
+  /** @type {[string, Record<string, any>, boolean, string][]} */
+  const minimalCases = [
+    ['explicit minimal, local provider', { evidenceLevel: 'minimal' }, false, 'explicit'],
+    ['explicit minimal, remote provider', { evidenceLevel: 'minimal' }, true, 'explicit'],
+    ['remote default', {}, true, 'default-remote'],
+  ];
+  for (const [key, value, code] of invalid) {
+    for (const [label, base, remote, source] of minimalCases) {
+      const where = `${label}, ${key}=${value}`;
+      const r = await run({ ...base, [key]: value }, remote);
+      assert.equal(r.result.status, 'failed', where);
+      assert.equal(r.result.reason, code, where);
+      assert.equal(r.provider.requests.length, 0, `${where}: no request reaches the provider`);
+      assert.equal(r.result.evidenceLevel, 'minimal', where);
+      const p = readPersisted(r.evidenceDir);
+      assert.equal(p.manifest.data_minimization.evidence_level, 'minimal', `${where}: the sealed manifest records minimal`);
+      assert.equal(p.manifest.data_minimization.level_source, source, where);
+      assert.equal(p.manifest.workspace_name, `sha256:${sha256(wsName)}`, `${where}: the workspace name is hashed`);
+      assert.ok(!Object.hasOwn(p.manifest.consent[0].scope, 'note'), `${where}: a caller-supplied scope key is not persisted by name`);
+      assert.ok(!p.eventsText.includes(WS_CANARY) && !p.manifestText.includes(WS_CANARY), `${where}: original values are persisted`);
+      assertPersistedClean(r.evidenceDir, WS_CANARY);
+      assert.deepEqual(p.events.map((e) => e.type), ['run.finished', 'run.sealed'], where);
+      for (const e of p.events) assert.ok(isMinimalProjection(e.data), `${where}: ${e.type}`);
+    }
+    // standard keeps the original fields: explicitly on a remote provider, and by default on the local mock
+    const std = await run({ evidenceLevel: 'standard', [key]: value }, true);
+    assert.equal(std.result.status, 'failed');
+    assert.equal(std.result.reason, code);
+    const ps = readPersisted(std.evidenceDir);
+    assert.equal(ps.manifest.data_minimization.evidence_level, 'standard');
+    assert.equal(ps.manifest.data_minimization.level_source, 'explicit');
+    assert.equal(ps.manifest.workspace_name, wsName, 'standard keeps the original workspace name');
+    assert.deepEqual(ps.manifest.consent[0].scope, scope, 'standard keeps the original keys and values');
+    assert.equal(verifyEvidenceDir(std.evidenceDir).ok, true);
+    const local = await run({ [key]: value }, false);
+    assert.equal(local.result.reason, code);
+    const pl = readPersisted(local.evidenceDir);
+    assert.equal(pl.manifest.data_minimization.evidence_level, 'standard', 'the local mock default stays standard');
+    assert.equal(pl.manifest.data_minimization.level_source, 'default');
+    assert.equal(pl.manifest.workspace_name, wsName);
+    assert.equal(verifyEvidenceDir(local.evidenceDir).ok, true);
+  }
+});
+
 test('H05 CLI: --evidence-level and --max-provider-bytes are validated, applied and recorded; mock defaults to standard', async () => {
   const w = makeWorkspace({ 'src/math.js': `export const add = (a, b) => a - b; // ${WS_CANARY}\n` });
   const base = tempDir('tc-cli-h05-');
