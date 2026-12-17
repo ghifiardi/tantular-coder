@@ -49,6 +49,9 @@ export function buildManifest(p) {
     policy_sha256: p.policyHash,
     consent: p.consent,
     outcome: p.outcome ?? null,
-    telemetry: p.telemetry ?? null,
+    // H06: the sealed chain binds the manifest digest, so in a deterministic run (the offline
+    // benchmark) the wall-clock duration measured by the engine is recorded as null, as the runtime
+    // fields above are; otherwise the chain head would vary between identical runs.
+    telemetry: p.telemetry && p.deterministic ? { .../** @type {Record<string, unknown>} */ (p.telemetry), wall_ms: null } : p.telemetry ?? null,
   };
 }

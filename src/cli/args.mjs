@@ -4,7 +4,7 @@
  */
 import { parseArgs } from 'node:util';
 
-export const COMMANDS = ['doctor', 'profiles', 'summary', 'search', 'analyze', 'plan', 'propose', 'verify-evidence', 'help'];
+export const COMMANDS = ['doctor', 'profiles', 'summary', 'search', 'analyze', 'plan', 'propose', 'verify-evidence', 'keygen', 'sign-evidence', 'help'];
 
 /** Model-driven commands: confined by the Node permission model by default (Phase 1B H01). */
 export const MODEL_COMMANDS = Object.freeze(['analyze', 'plan', 'propose']);
@@ -35,6 +35,11 @@ const OPTIONS = /** @type {const} */ ({
   'policy-file': { type: 'string' },
   'require-permission-model': { type: 'boolean' },
   'allow-unconfined': { type: 'boolean' },
+  // H06: signing and the local run ledger
+  'private-key': { type: 'string' },
+  'public-key': { type: 'string' },
+  ledger: { type: 'string' },
+  'expected-ledger-head': { type: 'string' },
   query: { type: 'string', short: 'q' },
   regex: { type: 'boolean' },
   'case-sensitive': { type: 'boolean' },
@@ -66,6 +71,16 @@ export function parseCli(argv) {
     // The unconfined exception is an explicit operator decision for model-driven commands only.
     if (!MODEL_COMMANDS.includes(command)) throw new UsageError(`--allow-unconfined applies only to ${MODEL_COMMANDS.join(', ')}`);
     if (v['require-permission-model']) throw new UsageError('--allow-unconfined conflicts with --require-permission-model');
+  }
+  if (!v.help) {
+    const signingOptions = /** @type {const} */ (['private-key', 'public-key', 'ledger', 'expected-ledger-head']);
+    const allowed = { keygen: ['private-key'], 'sign-evidence': ['private-key', 'ledger'], 'verify-evidence': ['public-key', 'ledger', 'expected-ledger-head'] };
+    for (const o of signingOptions) {
+      if (v[o] !== undefined && !(/** @type {Record<string, string[]>} */ (allowed))[command]?.includes(o)) throw new UsageError(`--${o} does not apply to ${command}`);
+    }
+    if (v['expected-ledger-head'] !== undefined && !/^[0-9a-f]{64}$/.test(v['expected-ledger-head'])) throw new UsageError('--expected-ledger-head must be a 64-character lowercase hex ledger hash');
+    if (command === 'verify-evidence' && v.ledger !== undefined && v['public-key'] === undefined) throw new UsageError('--ledger requires --public-key (ledger entries are signed)');
+    if (command === 'verify-evidence' && v['expected-ledger-head'] !== undefined && v.ledger === undefined) throw new UsageError('--expected-ledger-head requires --ledger');
   }
   /** @param {string|undefined} s @param {string} name */
   const int = (s, name) => {
@@ -104,7 +119,12 @@ Commands
   analyze --goal <text>  Model-assisted repository analysis (read-only tools)
   plan    --goal <text>  Model-assisted implementation plan (validated JSON)
   propose --goal <text>  Model-assisted patch proposals (written to evidence; NEVER applied)
-  verify-evidence <dir>  Verify an evidence directory's hash chain
+  verify-evidence <dir>  Verify an evidence directory: hash chain, sealed final event, manifest
+                         binding and, with --public-key, the signature [--ledger --expected-ledger-head]
+  verify-evidence --ledger <file> --public-key <file>
+                         Verify the run ledger and every run it lists (deleted or substituted runs)
+  keygen                 Create an Ed25519 signing key pair [--private-key <file>]
+  sign-evidence <dir>    Sign a sealed run (separate from the model run) [--private-key <file> --ledger <file>]
 
 Model options
   --provider ollama|openai-compatible|mock   (default: ollama)
@@ -141,6 +161,17 @@ Evidence and security
                           child-process and worker restrictions do not apply. Recorded in evidence once
                           the run starts (in memory only with --no-evidence-files; in the manifest only
                           when the run is sealed); an earlier setup failure leaves only the warning.
+
+Signing and ledger (local trust boundary; see docs/PHASE_1B_H06_IMPLEMENTATION_REPORT.md)
+  --private-key <file>    Ed25519 private key (default ~/.tantular-coder/keys/evidence-signing-ed25519.pem).
+                          Mode 0600, outside workspaces, repositories and evidence directories. keygen
+                          writes it and <file>.pub; its content is never printed
+  --public-key <file>     verify-evidence: require a valid signature by this key
+  --ledger <file>         Local run ledger (JSONL, outside evidence directories). sign-evidence appends a
+                          signed entry; verify-evidence checks the ledger and the runs it lists
+  --expected-ledger-head <hash>  A ledger head retained elsewhere; detects truncation or rewrite
+  Signatures and the ledger live in the local trust boundary: an actor who controls this account
+  can rewrite evidence, ledger and key together. They prove origin by the key holder, not truth.
 
 Confinement (since 0.2.0-alpha.1)
   analyze, plan and propose refuse to run unless Node was started with --permission, for every
