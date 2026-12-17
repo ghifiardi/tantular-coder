@@ -170,13 +170,15 @@ export async function runTask(opts) {
     return false;
   };
   try {
-    bytes = new ProviderByteBudget(resolveLimit(min?.maxProviderBytes, PROVIDER_BYTES, 'max_provider_bytes'));
-    contextMax = resolveLimit(min?.maxContextEntries, CONTEXT_ENTRIES, 'max_context_entries');
+    // The evidence level is selected BEFORE the limits are validated: a run that fails on an invalid
+    // limit is sealed at the level the caller asked for, or at the pre-detection default.
     if (min?.evidenceLevel !== undefined) {
       evidence.setLevel(min.evidenceLevel);
       levelSource = 'explicit';
     }
     selectDefaultLevel(descriptor, 'pre');
+    bytes = new ProviderByteBudget(resolveLimit(min?.maxProviderBytes, PROVIDER_BYTES, 'max_provider_bytes'));
+    contextMax = resolveLimit(min?.maxContextEntries, CONTEXT_ENTRIES, 'max_context_entries');
     validateGoal(opts.goal);
     allowedTools = toolsForMode(opts.policy, opts.mode);
     evidence.record('run.started', { mode: opts.mode, workspace: opts.workspace.name, provider: descriptor, budgets: opts.budgets, policy_sha256: opts.policyHash, goal_sha256: sha256(opts.goal), execution_confinement: opts.confinement?.mode });
