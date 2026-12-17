@@ -92,7 +92,9 @@ export function verifyLedger(file, key, o = {}) {
   /** @type {boolean|null} */
   let expectedFound = null;
   if (o.expectedHead !== undefined) {
-    expectedFound = o.expectedHead === LEDGER_GENESIS || entries.some((e) => e.hash === o.expectedHead);
+    // Entries are read from an untrusted file and may be structurally invalid (for example JSON null):
+    // those were reported above and never match a retained head.
+    expectedFound = o.expectedHead === LEDGER_GENESIS || entries.some((e) => e?.hash === o.expectedHead);
     if (!expectedFound) errors.push('the retained ledger head is not in the ledger: the ledger was truncated or rewritten');
   }
   return { ok: errors.length === 0, entries, head: prev, count: entries.length, errors, expected_head_found: expectedFound };
@@ -196,7 +198,7 @@ export function appendLedgerEntry(file, key, rec) {
  * @returns {string|null} a problem, or null when the evidence matches its entry
  */
 export function compareWithLedger(entries, dir, v) {
-  const entry = entries.find((e) => e.run_id === v.run_id);
+  const entry = entries.find((e) => e?.run_id === v.run_id);
   if (!entry) return 'the run is not in the ledger';
   if (entry.chain_head !== v.head || entry.manifest_sha256 !== v.manifest_sha256) return 'the evidence differs from its ledger entry (substitution or rewrite)';
   if (entry.evidence_dir !== canonicalPath(dir)) return 'the run was ledgered at a different evidence directory (substitution or move)';

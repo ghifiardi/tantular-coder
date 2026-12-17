@@ -225,6 +225,66 @@ test('ledger: truncation is detected against a retained expected head, and only 
   }
 });
 
+test('H06 PR review: a JSON null ledger entry is reported as an invalid ledger (exit 5, parseable JSON naming the entry) with a retained non-genesis head, never an uncaught exception', () => {
+  const f = fixture();
+  try {
+    const a = f.run('a');
+    const heads = [a, f.run('b')].map((ev) => JSON.parse(f.sign(ev).stdout).ledger_head);
+    const original = f.lines();
+    const absent = 'f'.repeat(64);
+    /** @param {{ code: number|null, stdout: string, stderr: string }} r @param {string} name */
+    const parsed = (r, name) => {
+      assert.equal(r.code, 5, `${name}: exit code (stderr: ${r.stderr})`);
+      assert.ok(!/TypeError|Cannot read properties|\n\s+at .+:\d+:\d+/.test(r.stderr + r.stdout), `${name}: no uncaught exception or stack trace: ${r.stderr}`);
+      return JSON.parse(r.stdout);
+    };
+    /** @type {[string, string[], number][]} */
+    const ledgers = [
+      ['null after the valid entries', [original[0], original[1], 'null'], 3],
+      ['null between the valid entries', [original[0], 'null', original[1]], 2],
+      ['null before the valid entries', ['null', original[0], original[1]], 1],
+    ];
+    for (const [name, content, at] of ledgers) {
+      writeFileSync(f.ledger, `${content.join('\n')}\n`);
+      const diagnostic = new RegExp(`^ledger entry ${at} has an unknown format$`);
+      // the whole ledger: a retained head that is present, an older one, and one that is absent
+      for (const [head, found] of /** @type {[string, boolean][]} */ ([[heads[1], true], [heads[0], true], [absent, false]])) {
+        const label = `${name}, whole ledger, retained head ${found ? 'present' : 'absent'}`;
+        const report = parsed(cli(['verify-evidence', '--ledger', f.ledger, '--public-key', `${f.key}.pub`, '--json', '--expected-ledger-head', head], f.home), label);
+        assert.equal(report.ok, false, label);
+        assert.equal(report.ledger_entries, 3, label);
+        assert.ok(report.errors.some((/** @type {string} */ e) => diagnostic.test(e)), `${label}: ${report.errors.join('; ')}`);
+        assert.equal(report.expected_head_found, found, label);
+        assert.equal(report.errors.some((/** @type {string} */ e) => /truncated or rewritten/.test(e)), !found, `${label}: truncation diagnostic`);
+      }
+      // one directory checked against the same ledger
+      const label = `${name}, one directory`;
+      const one = parsed(cli(['verify-evidence', a, '--ledger', f.ledger, '--public-key', `${f.key}.pub`, '--json', '--expected-ledger-head', heads[1]], f.home), label);
+      assert.equal(one.ok, false, label);
+      assert.equal(one.status, 'signed', label);
+      assert.equal(one.ledger.ok, false, label);
+      assert.ok(one.ledger.errors.some((/** @type {string} */ e) => diagnostic.test(e)), `${label}: ${one.ledger.errors.join('; ')}`);
+      assert.equal(one.ledger.expected_head_found, true, label);
+      assert.equal(one.ledger.run, 'matches its ledger entry', label);
+      // the text report carries the same diagnostic
+      const text = cli(['verify-evidence', '--ledger', f.ledger, '--public-key', `${f.key}.pub`, '--expected-ledger-head', heads[1]], f.home);
+      assert.equal(text.code, 5, label);
+      assert.match(text.stdout + text.stderr, new RegExp(`ledger entry ${at} has an unknown format`));
+      assert.ok(!/TypeError|Cannot read properties/.test(text.stdout + text.stderr), label);
+    }
+    // control: the intact ledger still verifies, and its retained heads are still found
+    writeFileSync(f.ledger, `${original.join('\n')}\n`);
+    for (const head of heads) {
+      const ok = f.verifyAll(['--expected-ledger-head', head]);
+      assert.deepEqual([ok.code, ok.report.ok, ok.report.expected_head_found], [0, true, true]);
+    }
+    const gone = f.verifyAll(['--expected-ledger-head', absent]);
+    assert.deepEqual([gone.code, gone.report.expected_head_found], [5, false]);
+  } finally {
+    f.cleanup();
+  }
+});
+
 test('ledger: an interrupted write (torn final entry) is reported, and nothing is signed or appended until it is repaired', () => {
   const f = fixture();
   try {
