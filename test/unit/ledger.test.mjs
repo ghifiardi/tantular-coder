@@ -309,21 +309,35 @@ test('ledger: an interrupted write (torn final entry) is reported, and nothing i
   }
 });
 
-test('ledger: a stale lock stops signing before anything is written; a failed append after signing is reported as NOT ledgered and can be completed', () => {
+test('ledger: a stale lock stops signing before anything is written', () => {
   const f = fixture();
   try {
     assert.equal(f.sign(f.run('a')).code, 0);
     // stale lock from an interrupted process
     writeFileSync(`${f.ledger}.lock`, '99999\n', { mode: 0o600 });
     const b = f.run('b');
-    let s = f.sign(b);
+    const s = f.sign(b);
     assert.equal(s.code, 3);
     assert.match(s.stderr, /ledger-busy/);
     assert.ok(!existsSync(path.join(b, SIGNATURE_FILE)), 'nothing was signed while the ledger was locked');
+    assert.equal(f.lines().length, 1, 'nothing was appended while the ledger was locked');
+    // the lock removed: signing proceeds
     rmSync(`${f.ledger}.lock`);
+    assert.equal(f.sign(b).code, 0);
+    assert.equal(f.verifyAll().code, 0);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('ledger: a failed append after signing is reported as NOT ledgered and can be completed', { skip: typeof process.getuid === 'function' && process.getuid() === 0 ? 'running as root: file modes do not stop root from appending, so a failed append cannot be produced with a read-only ledger' : false }, () => {
+  const f = fixture();
+  try {
+    assert.equal(f.sign(f.run('a')).code, 0);
+    const b = f.run('b');
     // the append itself fails (read-only ledger) after the evidence was signed
     chmodSync(f.ledger, 0o400);
-    s = f.sign(b);
+    let s = f.sign(b);
     assert.notEqual(s.code, 0);
     assert.match(s.stderr, /was signed, but the run was NOT recorded in the ledger/);
     assert.ok(!s.stdout.includes('"ledgered": true'));
