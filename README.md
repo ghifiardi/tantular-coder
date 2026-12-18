@@ -152,6 +152,17 @@ was verified with offline loopback tests, not with a live run. The pilot is one 
 establish broader reliability, and no context limit, model revision, reasoning control or decoding
 mode was measured; the profile's values for those are conservative defaults.
 
+## Qwen3-Coder 30B through a Bifrost gateway
+
+The built-in profile `qwen3-coder-30b-bifrost` describes one remote route: Qwen3-Coder 30B behind a
+Bifrost gateway. It follows the same rules as the ZAYA profile above: explicit opt-in with
+`--profile`, a pinned request model ID (`ollama/qwen3-coder:30b`), remote consent on every run, and
+an operator-supplied gateway URL and key variable. Its context, output and temperature values are
+client defaults, not measured deployment limits. A small pilot produced one test-passing patch from
+context supplied in the goal, after Tantular Coder rejected an earlier proposal whose `edits` value
+was a string; it is not a reliability measurement. See
+[`docs/guides/qwen-bifrost.md`](docs/guides/qwen-bifrost.md).
+
 ## Checks
 
 ```sh
