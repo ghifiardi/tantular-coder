@@ -1,0 +1,30 @@
+{
+  "id": "qwen3-coder-30b-bifrost",
+  "provider": "openai-compatible",
+  "model": "ollama/qwen3-coder:30b",
+  "explicitSelectionOnly": true,
+  "pinModel": true,
+  "declaredLocality": "remote",
+  "requireRemoteLocality": true,
+  "status": "deployment-verified-partial",
+  "capabilities": {
+    "nativeToolCalls": true,
+    "toolCallArgsFormat": "json-string",
+    "reasoning": {
+      "control": "none",
+      "levels": [],
+      "defaultOn": false,
+      "historyPolicy": "strip"
+    },
+    "maxContextTokens": 8192,
+    "seed": false,
+    "decodingMode": "unknown"
+  },
+  "defaults": {
+    "contextTokens": 8192,
+    "maxOutputTokens": 1024,
+    "temperature": 0,
+    "keepAlive": null
+  },
+  "notes": "Deployment-specific: Qwen3-Coder 30B served by Ollama behind a Bifrost gateway and addressed by the gateway model ID ollama/qwen3-coder:30b. The route reports qwen3-coder:30b as the response model; that is response metadata, not a selectable ID. Explicit opt-in only: selected with --profile, never by automatic model-ID matching. The profile pins the request model ID; another --model is refused. Always remote: --declare-local cannot change that, and --allow-remote-inference is required. The operator supplies --base-url and --api-key-env (sent as Authorization: Bearer); selecting the profile does NOT verify the endpoint, so the operator must point it at the deployment that was observed. OBSERVED on that deployment in a small owner-authorized pilot on 2026-12-17: structured tool calls with JSON-string arguments, and Bearer authentication on the completion route. In one confined propose run with the source and test supplied in the goal, Tantular Coder rejected a first propose_patch call whose edits value was a string and accepted a later call with an edits array; the resulting one-line patch passed the task's tests. This is not a quality or reliability measurement. CLIENT DEFAULTS, not measured deployment limits: context 8192, output budget 1024, temperature 0; no reasoning or seed control is sent; model revision and decoding mode are unknown. See docs/guides/qwen-bifrost.md."
+}
