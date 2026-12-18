@@ -12,7 +12,9 @@ import { Workspace } from '../workspace/containment.mjs';
 import { summarizeRepository } from '../workspace/discovery.mjs';
 import { loadPolicy } from '../security/policy/policy-engine.mjs';
 import { resolveBudgets, CAPS, resolveLimit, PROVIDER_BYTES } from '../core/budgets.mjs';
-import { EvidenceLog, verifyEvidenceDir } from '../audit/evidence.mjs';
+import { EvidenceLog, verifyEvidenceDir, signEvidenceDir } from '../audit/evidence.mjs';
+import { defaultPrivateKeyPath, generateSigningKey, loadPrivateKey, loadPublicKey } from '../audit/signing.mjs';
+import { prepareLedgerLocation, withLedgerLock, verifyLedger, verifyLedgerRuns, appendLedgerEntry, compareWithLedger } from '../audit/ledger.mjs';
 import { checkEvidenceLocation, canonicalPath } from '../audit/evidence-location.mjs';
 import { ConsentLedger } from '../security/consent.mjs';
 import { createClock } from '../core/clock.mjs';
@@ -490,10 +492,117 @@ export async function main(argv, io) {
 
     if (cli.command === 'verify-evidence') {
       const dir = cli.positionals[0];
-      if (!dir) throw new UsageError('verify-evidence requires a directory');
-      const r = verifyEvidenceDir(dir);
-      out(r, r.ok ? `evidence OK (chain head ${r.head})` : `evidence INVALID: ${r.error}`);
-      return r.ok ? 0 : EXIT.failed;
+      const key = v['public-key'] !== undefined ? loadPublicKey(v['public-key']) : undefined;
+      if (!dir && v.ledger === undefined) throw new UsageError('verify-evidence requires a directory (or --ledger with --public-key)');
+      const expectedHead = v['expected-ledger-head'];
+      if (!dir) {
+        // The whole ledger and every run it lists.
+        const r = verifyLedgerRuns(/** @type {string} */ (v.ledger), /** @type {any} */ (key), { expectedHead });
+        const report = { ok: r.ok, ledger_head: r.head, ledger_entries: r.count, errors: r.errors, missing_runs: r.missing, mismatched_runs: r.mismatched, expected_head_found: r.expected_head_found, public_key_fingerprint: /** @type {any} */ (key).fingerprint };
+        out(report, [
+          `ledger ${r.ok ? 'OK' : 'INVALID'}: ${r.count} entries, head ${r.head}`,
+          ...r.errors.map((e) => `  ledger: ${e}`),
+          ...r.missing.map((id) => `  missing run (evidence directory deleted or moved): ${id}`),
+          ...r.mismatched.map((m) => `  run ${m.run_id}: ${m.problem}`),
+        ].join('\n'));
+        return r.ok ? 0 : EXIT.failed;
+      }
+      const r = verifyEvidenceDir(dir, key ? { publicKey: key } : {});
+      /** @type {any} */
+      let ledgerReport = null;
+      let ok = r.ok;
+      if (v.ledger !== undefined) {
+        const l = verifyLedger(v.ledger, /** @type {any} */ (key), { expectedHead });
+        const problem = r.status === 'signed' ? compareWithLedger(l.entries, dir, r) : 'the evidence is not signed by the supplied key';
+        ledgerReport = { ok: l.ok && !problem, head: l.head, entries: l.count, errors: l.errors, run: problem ?? 'matches its ledger entry', expected_head_found: l.expected_head_found };
+        ok = ok && ledgerReport.ok;
+      }
+      const result = { ...r, ok, ...(ledgerReport ? { ledger: ledgerReport } : {}) };
+      const describe = {
+        signed: `evidence OK: complete and signed by ${key?.fingerprint}`,
+        'signed-unverified': 'evidence OK: complete and bound; a signature is present but was NOT verified (pass --public-key)',
+        unsigned: 'evidence OK: complete and bound; NOT signed',
+        legacy: 'evidence OK (legacy): sealed, but written before H06; the manifest is not bound to the chain and it is NOT signed',
+        incomplete: 'evidence INCOMPLETE',
+        invalid: 'evidence INVALID',
+      };
+      const verdict = r.ok ? describe[r.status] : `${r.status === 'incomplete' ? 'evidence INCOMPLETE' : 'evidence INVALID'}: ${r.error}`;
+      const lines = [`${verdict}${r.head ? ` (chain head ${r.head})` : ''}`];
+      if (ledgerReport) {
+        lines.push(`ledger ${ledgerReport.ok ? 'OK' : 'INVALID'}: ${ledgerReport.entries} entries, head ${ledgerReport.head}; run: ${ledgerReport.run}`);
+        for (const e of ledgerReport.errors) lines.push(`  ledger: ${e}`);
+      }
+      out(result, lines.join('\n'));
+      if (ok) return 0;
+      return r.status === 'incomplete' ? EXIT.incomplete : EXIT.failed;
+    }
+
+    if (cli.command === 'keygen') {
+      const k = generateSigningKey({ privateKeyPath: v['private-key'] ?? defaultPrivateKeyPath() });
+      const report = { private_key_path: k.privateKeyPath, public_key_path: k.publicKeyPath, public_key_fingerprint: k.fingerprint, private_key_mode: '0600' };
+      out(report, [
+        `created an Ed25519 signing key (fingerprint ${k.fingerprint})`,
+        `  private key: ${k.privateKeyPath} (mode 0600; keep it outside workspaces, repositories and evidence directories; back it up offline)`,
+        `  public key:  ${k.publicKeyPath} (give this to verifiers)`,
+      ].join('\n'));
+      return 0;
+    }
+
+    if (cli.command === 'sign-evidence') {
+      const dir = cli.positionals[0];
+      if (!dir) throw new UsageError('sign-evidence requires an evidence directory');
+      const key = loadPrivateKey(v['private-key'] ?? defaultPrivateKeyPath(), { evidenceDirs: [dir] });
+      let signedNow = false;
+      /** Sign if needed; the evidence must end up verifying as signed by this key. */
+      const signDir = () => {
+        const pre = verifyEvidenceDir(dir, { publicKey: key });
+        if (pre.status === 'unsigned') {
+          signEvidenceDir(dir, key);
+          signedNow = true;
+        } else if (pre.status !== 'signed') {
+          throw new PolicyError('evidence-not-signable', `only complete, bound evidence can be signed (status: ${pre.status}${pre.error ? `: ${pre.error}` : ''})`);
+        }
+        const after = verifyEvidenceDir(dir, { publicKey: key });
+        if (after.status !== 'signed') throw new PolicyError('evidence-not-signable', `the evidence does not verify as signed after signing (${after.status}${after.error ? `: ${after.error}` : ''})`);
+        return after;
+      };
+      try {
+        if (v.ledger === undefined) {
+          const after = signDir();
+          const report = { status: 'signed', signed_now: signedNow, ledgered: false, run_id: after.run_id, chain_head: after.head, manifest_sha256: after.manifest_sha256, public_key_fingerprint: key.fingerprint };
+          out(report, `${signedNow ? 'signed' : 'already signed'} run ${after.run_id} (key ${key.fingerprint}); not ledgered (no --ledger)`);
+          return 0;
+        }
+        const ledgerPath = prepareLedgerLocation(v.ledger, { evidenceDirs: [dir] });
+        const report = withLedgerLock(ledgerPath, () => {
+          // The ledger is checked BEFORE anything is signed: a ledger that does not verify stops here.
+          const before = verifyLedger(ledgerPath, key);
+          const fresh = before.count === 0 && before.errors.every((e) => e === 'the ledger file does not exist');
+          if (!before.ok && !fresh) throw new PolicyError('ledger-invalid', `the ledger does not verify; nothing was signed or appended: ${before.errors.join('; ')}`);
+          const pre = verifyEvidenceDir(dir, { publicKey: key });
+          if (pre.status !== 'unsigned' && pre.status !== 'signed') throw new PolicyError('evidence-not-signable', `only complete, bound evidence can be signed (status: ${pre.status}${pre.error ? `: ${pre.error}` : ''})`);
+          const known = before.entries.some((e) => e.run_id === pre.run_id);
+          if (known) {
+            const problem = compareWithLedger(before.entries, dir, pre);
+            if (problem) throw new PolicyError('ledger-conflict', `${problem}; nothing was signed or appended`);
+          }
+          const after = signDir();
+          const appended = known ? null : appendLedgerEntry(ledgerPath, key, { run_id: /** @type {string} */ (after.run_id), chain_head: /** @type {string} */ (after.head), manifest_sha256: /** @type {string} */ (after.manifest_sha256), evidence_dir: canonicalPath(dir), recorded_at: new Date().toISOString() });
+          const check = verifyLedger(ledgerPath, key);
+          const mismatch = compareWithLedger(check.entries, dir, after);
+          if (!check.ok || mismatch) throw new PolicyError('ledger-invalid', `the ledger does not verify after appending: ${[...check.errors, mismatch].filter(Boolean).join('; ')}`);
+          return { status: 'signed', signed_now: signedNow, ledgered: true, appended: Boolean(appended), run_id: after.run_id, chain_head: after.head, manifest_sha256: after.manifest_sha256, public_key_fingerprint: key.fingerprint, ledger_head: check.head, ledger_entries: check.count };
+        });
+        out(report, [
+          `${report.signed_now ? 'signed' : 'already signed'} run ${report.run_id} (key ${report.public_key_fingerprint})`,
+          `${report.appended ? 'appended to' : 'already in'} the ledger: ${report.ledger_entries} entries, head ${report.ledger_head}`,
+          'Retain the ledger head somewhere this account cannot modify to detect later truncation or rewrite.',
+        ].join('\n'));
+        return 0;
+      } catch (e) {
+        if (signedNow) print(io.stderr, 'error: the evidence was signed, but the run was NOT recorded in the ledger. Fix the cause below and run sign-evidence again with the same --ledger to record it.');
+        throw e;
+      }
     }
 
     const ws = Workspace.open(v.workspace ?? io.cwd ?? process.cwd(), { excludeIgnored: policy.workspace.excludeIgnored, denyHardlinks: policy.workspace.denyHardlinks });

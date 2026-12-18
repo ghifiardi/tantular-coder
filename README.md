@@ -124,6 +124,42 @@ The procedure for a local live run is in [`docs/guides/live-smoke.md`](docs/guid
 - store evidence with the same access controls as the repository it describes;
 - prefer `minimal` for anything kept long-term or shared.
 
+### Evidence verification, signing and the run ledger
+
+`verify-evidence <dir>` reports one status:
+
+| Status | Meaning | Exit |
+|---|---|---|
+| `signed` | complete, manifest bound, signed by the key given with `--public-key` | 0 |
+| `signed-unverified` | complete and bound; a signature is present but no public key was given, so it was **not** checked | 0 |
+| `unsigned` | complete and bound; not signed. Refused when `--public-key` is given | 0 |
+| `legacy` | sealed before H06: the manifest is not bound to the chain and it cannot be signed. Refused when `--public-key` is given | 0 |
+| `incomplete` | no sealed final event and no manifest, or the manifest is missing | 4 |
+| `invalid` | malformed, tampered, truncated, a manifest without a seal, or a signature that does not match the evidence or the key | 5 |
+
+A run's final event binds the digest of its manifest, and the manifest records the chain head.
+Signing is a separate step after the run, so the confined process that handles model output never has
+access to the key:
+
+```sh
+node bin/tantular-coder.mjs keygen                      # ~/.tantular-coder/keys/…, mode 0600, prints the fingerprint
+node bin/tantular-coder.mjs sign-evidence <run-dir> --ledger ~/.tantular-coder/ledger/runs.jsonl
+node bin/tantular-coder.mjs verify-evidence <run-dir> --public-key <key>.pub --ledger <ledger>
+node bin/tantular-coder.mjs verify-evidence --ledger <ledger> --public-key <key>.pub [--expected-ledger-head <hash>]
+```
+
+- The private key must stay outside workspaces, repositories and evidence directories; its content is
+  never printed. Back it up offline.
+- The ledger is a signed, hash-chained file outside the evidence directories. Checked against it,
+  `verify-evidence` reports deleted runs, runs replaced by other evidence (including another validly
+  signed run), and gaps, edits or forged entries in the ledger. Truncation of the ledger's tail is
+  detected only against a head you retained elsewhere (`--expected-ledger-head`).
+- **Limits.** Signatures prove that the key holder signed the chain head and manifest, not that the
+  content is true. The key, the evidence and the ledger all live in the same local trust boundary:
+  anyone who controls this account can rewrite or delete them together, and that is not detectable
+  locally. Protection against that needs a commitment held outside this account (not part of this
+  release). Details: [`docs/PHASE_1B_H06_IMPLEMENTATION_REPORT.md`](docs/PHASE_1B_H06_IMPLEMENTATION_REPORT.md).
+
 ## ZAYA through a Bifrost gateway
 
 The built-in profile `zaya-1.5-8b-diffusion-bifrost` describes one remote route: ZAYA1.5-8B-Diffusion

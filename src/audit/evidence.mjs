@@ -5,6 +5,7 @@ import path from 'node:path';
 import { redactDeep } from '../security/redaction/redact.mjs';
 import { PolicyError } from '../core/errors.mjs';
 import { createToolRegistry } from '../tools/registry.mjs';
+import { signText, verifyText } from './signing.mjs';
 
 export const GENESIS = '0'.repeat(64);
 
@@ -134,6 +135,8 @@ const SCHEMA_KEYS = new Set([
   'security_exception', 'declared_by', 'verified_by_engine', 'evidence_location', 'workspace_name', 'outcome', 'telemetry',
   'model_calls', 'calls', 'prompt_tokens', 'completion_tokens', 'wall_ms', 'load_ms', 'eval_ms', 'data_minimization', 'evidence_level',
   'context_max_named_entries', 'chain_head', 'event_count',
+  // H06: the sealed final event's binding to the manifest
+  'manifest_sha256',
 ]);
 /**
  * Caller- or provider-controlled maps, by location: at these places ONLY the approved fields of that
@@ -309,14 +312,21 @@ export class EvidenceLog {
   }
 
   /**
-   * Seal the log: records a final event and writes manifest.json with the chain head.
+   * Seal the log (Phase 1B H06, T27). The manifest body (everything except `chain_head`) is
+   * finalized first and its digest, manifestDigest(), is recorded in the final `run.sealed` event.
+   * The manifest then records that event's hash as `chain_head`. The chain thus commits to the
+   * manifest and the manifest to the chain, without a circular dependency.
    * @param {Record<string, unknown>} manifest
    */
   seal(manifest) {
-    const final = this.record('run.sealed', { events: this.events.length + 1 });
+    if (this.sealed) throw new Error('evidence log is sealed');
+    const eventCount = this.events.length + 1;
+    const redacted = redactDeep({ ...manifest, run_id: this.runId, event_count: eventCount });
+    const body = /** @type {Record<string, unknown>} */ (this.level === 'minimal' ? minimize(redacted) : redacted);
+    delete body.chain_head;
+    const final = this.record('run.sealed', { events: eventCount, manifest_sha256: manifestDigest(body) });
     this.sealed = true;
-    const redacted = redactDeep({ ...manifest, run_id: this.runId, chain_head: final.hash, event_count: this.events.length });
-    const full = this.level === 'minimal' ? /** @type {Record<string, unknown>} */ (minimize(redacted)) : redacted;
+    const full = { ...body, chain_head: final.hash };
     if (this.dir) exclusiveWrite(path.join(this.dir, 'manifest.json'), `${JSON.stringify(full, null, 2)}\n`, 'evidence-manifest-exists', 'a manifest.json already exists; it is never overwritten');
     return full;
   }
@@ -340,18 +350,141 @@ export function verifyChain(events) {
 }
 
 /**
- * Read and verify an evidence directory.
- * @param {string} dir
+ * The manifest digest (H06): hex SHA-256 of the UTF-8 canonical JSON (sorted keys, see
+ * canonicalJson) of the manifest object WITHOUT its `chain_head` field.
+ * @param {Record<string, unknown>} manifest
  */
-export function verifyEvidenceDir(dir) {
-  const raw = readFileSync(path.join(dir, 'events.jsonl'), 'utf8');
-  const events = raw.split('\n').filter(Boolean).map((l) => JSON.parse(l));
-  const result = verifyChain(events);
-  if (!result.ok) return result;
-  const manifestPath = path.join(dir, 'manifest.json');
-  if (existsSync(manifestPath)) {
-    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
-    if (manifest.chain_head !== result.head) return { ok: false, error: 'manifest chain_head does not match events' };
+export function manifestDigest(manifest) {
+  const { chain_head: _ignored, ...body } = manifest;
+  return sha256(canonicalJson(body));
+}
+
+export const SIGNATURE_FILE = 'signature.json';
+export const SIGNATURE_SCHEMA = 'tantular-coder.evidence-signature/1';
+
+/**
+ * The exact bytes an evidence signature covers: the UTF-8 canonical JSON of
+ * { algorithm, chain_head, manifest_sha256, public_key_fingerprint, run_id, schema }.
+ * @param {{ run_id: string, chain_head: string, manifest_sha256: string, public_key_fingerprint: string }} b
+ */
+export function signaturePayload(b) {
+  return canonicalJson({ schema: SIGNATURE_SCHEMA, algorithm: 'ed25519', run_id: b.run_id, chain_head: b.chain_head, manifest_sha256: b.manifest_sha256, public_key_fingerprint: b.public_key_fingerprint });
+}
+
+/**
+ * Verification statuses (H06):
+ * - `invalid`: the evidence is malformed, the chain is broken, the files disagree, events follow the
+ *   seal, the signature does not match the evidence or the key, or a signature accompanies legacy
+ *   evidence. ok: false.
+ * - `incomplete`: the chain verifies but the run was not sealed (no sealed final event and no
+ *   manifest), or the manifest is missing after the seal. Removal of the end of the run cannot be
+ *   excluded. ok: false. A manifest without a sealed final event is `invalid` (events removed).
+ * - `legacy`: sealed and consistent, but written before H06: the final event does not bind the
+ *   manifest digest, so manifest fields could be edited undetected. Never signed. ok: true only
+ *   when no public key and no ledger are required.
+ * - `unsigned`: complete and bound, no signature. ok: true unless a public key was supplied.
+ * - `signed-unverified`: complete, bound and carrying a signature record that matches the evidence,
+ *   but no public key was supplied, so the signature itself was NOT checked.
+ * - `signed`: complete, bound, and signed by the supplied public key.
+ * @typedef {{ ok: boolean, status: 'invalid'|'incomplete'|'legacy'|'unsigned'|'signed-unverified'|'signed',
+ *   complete: boolean, bound: boolean, error?: string, index?: number, head?: string, events?: number,
+ *   run_id?: string, manifest_sha256?: string,
+ *   signature: { present: boolean, verified: boolean, public_key_fingerprint: string|null } }} EvidenceVerification
+ */
+
+/**
+ * Read and verify an evidence directory (H06, T27). A public key, when supplied, is REQUIRED to
+ * have signed the evidence.
+ * @param {string} dir
+ * @param {{ publicKey?: { publicKey: import('node:crypto').KeyObject, fingerprint: string } }} [opts]
+ * @returns {EvidenceVerification}
+ */
+export function verifyEvidenceDir(dir, opts = {}) {
+  /** @type {EvidenceVerification['signature']} */
+  const signature = { present: false, verified: false, public_key_fingerprint: null };
+  /** @param {string} error @param {Record<string, unknown>} [extra] @returns {EvidenceVerification} */
+  const invalid = (error, extra = {}) => ({ ok: false, status: 'invalid', complete: false, bound: false, error, signature, ...extra });
+  const eventsPath = path.join(dir, 'events.jsonl');
+  if (!existsSync(eventsPath)) return invalid('events.jsonl is missing');
+  const raw = readFileSync(eventsPath, 'utf8');
+  if (raw.length > 0 && !raw.endsWith('\n')) return invalid('events.jsonl ends with a partial line (truncated or interrupted write)');
+  /** @type {any[]} */
+  let events;
+  try {
+    events = raw.split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  } catch {
+    return invalid('events.jsonl is not valid JSON lines');
   }
-  return result;
+  const chain = verifyChain(events);
+  if (!chain.ok) return invalid(/** @type {string} */ (chain.error), { index: chain.index });
+  const head = /** @type {string} */ (chain.head);
+  const base = { head, events: events.length };
+  const sealIndex = events.findIndex((e) => e.type === 'run.sealed');
+  if (sealIndex !== -1 && sealIndex !== events.length - 1) return invalid('events follow the sealed final event', base);
+  const sealed = sealIndex === events.length - 1 && events.length > 0 ? events[sealIndex] : null;
+  const manifestPath = path.join(dir, 'manifest.json');
+  const hasManifest = existsSync(manifestPath);
+  if (!sealed && hasManifest) return invalid('a manifest exists but there is no sealed final event (events were removed)', base);
+  if (!sealed || !hasManifest) {
+    if (existsSync(path.join(dir, SIGNATURE_FILE))) return invalid('a signature accompanies incomplete evidence', base);
+    return { ok: false, status: 'incomplete', complete: false, bound: false, error: !sealed ? 'no sealed final event' : 'manifest.json is missing', signature, ...base };
+  }
+  /** @type {any} */
+  let manifest;
+  try {
+    manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  } catch {
+    return invalid('manifest.json is not valid JSON', base);
+  }
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) return invalid('manifest.json is not an object', base);
+  if (manifest.chain_head !== head) return invalid('manifest chain_head does not match events', base);
+  if (manifest.event_count !== events.length) return invalid('manifest event_count does not match events', base);
+  if (sealed.data?.events !== events.length) return invalid('the sealed final event does not match the event count', base);
+  const runId = typeof manifest.run_id === 'string' ? manifest.run_id : undefined;
+  const bound = Object.hasOwn(sealed.data ?? {}, 'manifest_sha256');
+  const sigPath = path.join(dir, SIGNATURE_FILE);
+  signature.present = existsSync(sigPath);
+  if (!bound) {
+    if (signature.present) return invalid('a signature accompanies legacy evidence (manifest not bound); it is not accepted', base);
+    return { ok: !opts.publicKey, status: 'legacy', complete: true, bound: false, run_id: runId, signature, ...base, ...(opts.publicKey ? { error: 'legacy evidence is never signed' } : {}) };
+  }
+  const digest = manifestDigest(manifest);
+  if (sealed.data.manifest_sha256 !== digest) return invalid('the manifest does not match the digest bound in the sealed final event', base);
+  if (!runId) return invalid('manifest run_id is missing', base);
+  const done = { complete: true, bound: true, run_id: runId, manifest_sha256: digest, signature, ...base };
+  if (!signature.present) {
+    return opts.publicKey ? { ok: false, status: 'unsigned', error: 'the evidence is not signed (a public key was supplied)', ...done } : { ok: true, status: 'unsigned', ...done };
+  }
+  /** @type {any} */
+  let rec;
+  try {
+    rec = JSON.parse(readFileSync(sigPath, 'utf8'));
+  } catch {
+    return invalid('signature.json is not valid JSON', base);
+  }
+  if (!rec || rec.schema !== SIGNATURE_SCHEMA || rec.algorithm !== 'ed25519') return invalid('signature.json has an unknown format', base);
+  signature.public_key_fingerprint = typeof rec.public_key_fingerprint === 'string' ? rec.public_key_fingerprint : null;
+  if (rec.run_id !== runId || rec.chain_head !== head || rec.manifest_sha256 !== digest) return invalid('the signature record does not match the evidence', base);
+  if (!opts.publicKey) return { ok: true, status: 'signed-unverified', ...done };
+  if (rec.public_key_fingerprint !== opts.publicKey.fingerprint) return invalid('the evidence is signed by a different key than the one supplied', base);
+  // The signed bytes are rebuilt from the VERIFIED values, never taken from the signature record.
+  const payload = signaturePayload({ run_id: runId, chain_head: head, manifest_sha256: digest, public_key_fingerprint: opts.publicKey.fingerprint });
+  if (!verifyText(opts.publicKey.publicKey, payload, rec.signature)) return invalid('the signature does not verify', base);
+  signature.verified = true;
+  return { ok: true, status: 'signed', ...done };
+}
+
+/**
+ * Sign a complete, bound, unsigned evidence directory: creates signature.json exclusively (mode
+ * 0600). The evidence must verify as `unsigned` first; nothing is written otherwise.
+ * @param {string} dir
+ * @param {{ privateKey: import('node:crypto').KeyObject, publicKey: import('node:crypto').KeyObject, fingerprint: string }} key
+ */
+export function signEvidenceDir(dir, key) {
+  const v = verifyEvidenceDir(dir);
+  if (v.status !== 'unsigned') throw new PolicyError('evidence-not-signable', `only complete, unsigned H06 evidence can be signed (status: ${v.status}${v.error ? `: ${v.error}` : ''})`);
+  const fields = { run_id: /** @type {string} */ (v.run_id), chain_head: /** @type {string} */ (v.head), manifest_sha256: /** @type {string} */ (v.manifest_sha256), public_key_fingerprint: key.fingerprint };
+  const record = { schema: SIGNATURE_SCHEMA, algorithm: 'ed25519', ...fields, signature: signText(key.privateKey, signaturePayload(fields)) };
+  exclusiveWrite(path.join(dir, SIGNATURE_FILE), `${JSON.stringify(record, null, 2)}\n`, 'evidence-already-signed', 'a signature.json already exists; it is never overwritten');
+  return fields;
 }
