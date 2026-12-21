@@ -6,7 +6,7 @@ import { readFileSync, realpathSync, existsSync, statSync, readdirSync } from 'n
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseCli, HELP, UsageError, MODEL_COMMANDS } from './args.mjs';
+import { parseCli, HELP, UsageError, MODEL_COMMANDS, PROVIDERS } from './args.mjs';
 import { print, EXIT } from './output.mjs';
 import { Workspace } from '../workspace/containment.mjs';
 import { summarizeRepository } from '../workspace/discovery.mjs';
@@ -132,7 +132,7 @@ const isDir = (p) => {
 };
 
 /** Options that change a model run but that doctor does not put into a ready command (consent and extra inputs stay explicit operator steps). */
-const DOCTOR_UNREPRESENTABLE = ['system-prompt-file', 'retain-reasoning', 'allow-remote-inference', 'no-evidence-files', 'api-key-env'];
+const DOCTOR_UNREPRESENTABLE = ['system-prompt-file', 'retain-reasoning', 'allow-remote-inference', 'no-evidence-files', 'api-key-env', 'access-token-env'];
 const BUDGET_FLAGS = /** @type {const} */ ({ max_steps: '--max-steps', max_tool_calls: '--max-tool-calls', timeout_seconds: '--timeout-seconds', max_bytes_read: '--max-bytes-read' });
 
 /**
@@ -153,7 +153,8 @@ const optionTokens = (name, value) => (value.startsWith('-') ? [{ value: `${name
  * @param {{ workspace?: string, evidenceDir?: string, provider?: string, model?: string, profile?: string,
  *           baseUrl?: string, declareLocal?: boolean, mockScript?: string, goal?: string, policyFile?: string,
  *           policyHash?: string, budgets?: Record<string, number>, requestTimeoutMs?: number, reasoning?: string,
- *           maxProviderBytes?: number, evidenceLevel?: 'minimal'|'standard', unrepresentable?: string[] }} o
+ *           maxProviderBytes?: number, evidenceLevel?: 'minimal'|'standard', unrepresentable?: string[],
+ *           vertexProject?: string, vertexLocation?: string, accessTokenEnv?: string }} o
  */
 export function confinedInvocation(o) {
   /** @type {string[]} */
@@ -209,7 +210,7 @@ export function confinedInvocation(o) {
   const providerArgs = [];
   /** @type {Token[]} */
   const extraGrants = [];
-  if (!['mock', 'ollama', 'openai-compatible'].includes(kind)) missing.push('--provider must be mock, ollama or openai-compatible');
+  if (!PROVIDERS.includes(kind)) missing.push('--provider must be mock, ollama, openai-compatible or vertex-ai');
   else if (kind === 'mock') {
     providerArgs.push({ value: '--provider' }, { value: 'mock' });
     if (!o.mockScript) {
@@ -234,12 +235,14 @@ export function confinedInvocation(o) {
     if (o.profile) providerArgs.push(...optionTokens('--profile', o.profile));
     if (o.baseUrl) providerArgs.push(...optionTokens('--base-url', o.baseUrl));
     if (o.declareLocal) providerArgs.push({ value: '--declare-local' });
+    if (o.vertexProject) providerArgs.push(...optionTokens('--vertex-project', o.vertexProject));
+    if (o.vertexLocation) providerArgs.push(...optionTokens('--vertex-location', o.vertexLocation));
     if (!o.model && !o.profile) {
       missing.push('--model or --profile is required for this provider');
       providerArgs.push({ value: '--model' }, { prefix: '', slot: 'model' });
     } else {
       try {
-        const { provider } = createProvider({ kind: /** @type {any} */ (kind), model: o.model, profileId: o.profile, baseUrl: o.baseUrl, declaredLocality: o.declareLocal ? 'local' : undefined, maxResponseBytes: 1 });
+        const { provider } = createProvider({ kind: /** @type {any} */ (kind), model: o.model, profileId: o.profile, baseUrl: o.baseUrl, declaredLocality: o.declareLocal ? 'local' : undefined, maxResponseBytes: 1, vertexProject: o.vertexProject, vertexLocation: o.vertexLocation, accessTokenEnv: o.accessTokenEnv });
         const d = provider.describe();
         if (d.locality !== 'local') missing.push(`remote-inference consent: this endpoint or model is classified "${d.locality}"; doctor never adds --allow-remote-inference (an explicit operator decision)`);
       } catch (e) {
@@ -356,7 +359,7 @@ export function confinedInvocation(o) {
     ],
     requirements: [
       'Replace "analyze" and the goal as needed (plan and propose use the same grants).',
-      'A --policy-file, budgets, --request-timeout-ms and --reasoning given to doctor are carried into the command; --system-prompt-file, --retain-reasoning, --allow-remote-inference, --no-evidence-files and --api-key-env make it incomplete.',
+      'A --policy-file, budgets, --request-timeout-ms and --reasoning given to doctor are carried into the command; --system-prompt-file, --retain-reasoning, --allow-remote-inference, --no-evidence-files, --api-key-env and --access-token-env make it incomplete.',
       'Readiness is checked offline: doctor does not contact the provider, so it cannot confirm that a live model is available.',
       'Node 22 has no network permission: provider destinations are restricted by the application egress guard and remote-inference consent.',
     ],
@@ -442,6 +445,7 @@ export async function main(argv, io) {
         recommended_confined_invocation: /** @type {string} */ (''),
         confined_invocation: confinedInvocation({
           workspace: v.workspace, evidenceDir: v['evidence-dir'], provider: v.provider, model: v.model, profile: v.profile, baseUrl: v['base-url'],
+          vertexProject: v['vertex-project'], vertexLocation: v['vertex-location'], accessTokenEnv: v['access-token-env'],
           declareLocal: v['declare-local'], mockScript: v['mock-script'], goal: v.goal, policyFile: v['policy-file'], policyHash,
           budgets: cli.budgets, requestTimeoutMs: cli.requestTimeoutMs, reasoning: v.reasoning, maxProviderBytes: cli.maxProviderBytes, evidenceLevel: cli.evidenceLevel,
           unrepresentable: DOCTOR_UNREPRESENTABLE.filter((k) => v[/** @type {keyof typeof v} */ (k)] !== undefined),
@@ -662,17 +666,23 @@ export async function main(argv, io) {
     const budgets = resolveBudgets(cli.budgets);
     // H05: validated before the evidence log is opened (refused above the hard cap, as other budgets).
     const maxProviderBytes = resolveLimit(cli.maxProviderBytes, PROVIDER_BYTES, 'max_provider_bytes');
-    const kind = /** @type {'mock'|'ollama'|'openai-compatible'} */ (v.provider ?? 'ollama');
+    const kind = /** @type {'mock'|'ollama'|'openai-compatible'|'vertex-ai'} */ (v.provider ?? 'ollama');
     const { provider, profile } = createProvider({
       kind,
       model: v.model,
       profileId: v.profile,
       baseUrl: v['base-url'],
       apiKeyEnv: v['api-key-env'],
+      vertexProject: v['vertex-project'],
+      vertexLocation: v['vertex-location'],
+      accessTokenEnv: v['access-token-env'],
       declaredLocality: v['declare-local'] ? 'local' : undefined,
       mockScript: v['mock-script'] ? readJsonFile(v['mock-script']) : undefined,
       maxResponseBytes: policy.inference.maxResponseBytes,
     });
+    // A provider that needs a credential from the environment checks it here: offline, before the
+    // evidence log is opened, and without sending anything.
+    /** @type {any} */ (provider).assertCredentials?.();
     const consent = new ConsentLedger(clock);
     const d = provider.describe();
     if (v['allow-remote-inference']) consent.grant('remote-inference', { endpointHost: d.endpointHost, model: d.model }, 'cli:--allow-remote-inference');

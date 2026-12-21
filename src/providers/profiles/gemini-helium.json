@@ -1,0 +1,39 @@
+{
+  "id": "gemini-helium",
+  "provider": "vertex-ai",
+  "model": "gemini-helium",
+  "explicitSelectionOnly": true,
+  "pinModel": true,
+  "declaredLocality": "remote",
+  "requireRemoteLocality": true,
+  "status": "documented-not-live-verified",
+  "capabilities": {
+    "nativeToolCalls": true,
+    "toolCallArgsFormat": "object",
+    "reasoning": {
+      "control": "gemini-thinking-level",
+      "levels": [
+        "minimal",
+        "medium"
+      ],
+      "defaultOn": true,
+      "historyPolicy": "strip"
+    },
+    "maxContextTokens": 1048576,
+    "seed": false,
+    "streaming": false,
+    "cloudBacked": true,
+    "decodingMode": "unknown"
+  },
+  "thinking": {
+    "off": "minimal",
+    "on": "medium"
+  },
+  "defaults": {
+    "contextTokens": 8192,
+    "maxOutputTokens": 3072,
+    "temperature": 0,
+    "keepAlive": null
+  },
+  "notes": "Optional Google Gemini Helium on Vertex AI through the native generateContent API (--provider vertex-ai). Explicit opt-in only: selected with --profile, never by model-ID matching, and nothing falls back to it. Always remote and billed by Google Cloud: --allow-remote-inference is required and repository content leaves this machine. The operator supplies --vertex-project, optionally --vertex-location (global or us) and --access-token-env (a variable holding a short-lived OAuth access token, refreshed outside Tantular Coder). No endpoint, project or credential is stored here. NOT live-verified: request and response handling follow the published API shape and were exercised only against offline loopback fixtures. Thinking cannot be turned off for this model: --reasoning off/auto sends thinkingLevel MINIMAL and --reasoning on sends MEDIUM; thinking tokens count toward the output budget (client default 3072, or 4096 with --reasoning on; the engine cap of 4096 is shared by all providers). Temperature, top-p and seed are not sent: evidence records the engine's sampling request together with provider_applied (sampling_applied false, the thinking level and output budget actually sent); contextTokens is a client record, not a sent limit. Thought signatures are replayed within one run from process memory and never written to evidence; thought text is never requested. See docs/guides/gemini-helium.md."
+}

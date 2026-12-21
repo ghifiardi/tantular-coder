@@ -15,7 +15,7 @@
  * @typedef {{
  *   nativeToolCalls: boolean,
  *   toolCallArgsFormat: 'object'|'json-string',
- *   reasoning: { control: 'ollama-think'|'openai-reasoning-effort'|'chat-template-kwargs'|'none',
+ *   reasoning: { control: 'ollama-think'|'openai-reasoning-effort'|'chat-template-kwargs'|'gemini-thinking-level'|'none',
  *                levels: (boolean|string)[], defaultOn: boolean, historyPolicy: 'strip'|'preserve-required'|'preserve-optional' },
  *   maxContextTokens: number,
  *   seed: boolean,
@@ -54,13 +54,18 @@
  *   done: boolean|null,
  * }} NormalizedResponse
  *
- * @typedef {{ kind: 'mock'|'ollama'|'openai-compatible', model: string, endpointHost: string, locality: Locality,
+ * @typedef {{ kind: 'mock'|'ollama'|'openai-compatible'|'vertex-ai', model: string, endpointHost: string, locality: Locality,
  *             localityReason: string, profileId: string }} ProviderDescriptor
+ *
+ * Optional, for evidence: what a provider actually sent for a request, where it differs from the
+ * engine's request (sampling not applied, a provider-specific thinking level).
+ * @typedef {{ sampling_applied: boolean, thinkingLevel?: string, maxOutputTokens?: number }} AppliedSettings
  *
  * @typedef {{
  *   describe(): ProviderDescriptor,
  *   detectCapabilities(opts: { signal: AbortSignal }): Promise<Capabilities>,
  *   chat(req: ChatRequest, opts: { signal: AbortSignal }): Promise<NormalizedResponse>,
+ *   appliedSettings?(req: ChatRequest): AppliedSettings,
  * }} Provider
  */
 import { createHash } from 'node:crypto';

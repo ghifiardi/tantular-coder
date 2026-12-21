@@ -19,7 +19,7 @@ export class TantularError extends Error {
 /** Errors raised while talking to a model provider (transport level, never task level). */
 export class ProviderError extends TantularError {
   /**
-   * @param {'TIMEOUT'|'CANCELLED'|'HTTP_ERROR'|'NETWORK'|'BODY_TOO_LARGE'|'INVALID_JSON'|'EGRESS_DENIED'|'REDIRECT_REFUSED'|'PROTOCOL'|'MOCK_SCRIPT_EXHAUSTED'} code
+   * @param {'TIMEOUT'|'CANCELLED'|'HTTP_ERROR'|'NETWORK'|'BODY_TOO_LARGE'|'INVALID_JSON'|'EGRESS_DENIED'|'REDIRECT_REFUSED'|'PROTOCOL'|'MOCK_SCRIPT_EXHAUSTED'|'AUTH_REJECTED'|'CREDENTIALS_MISSING'|'CREDENTIALS_INVALID'} code
    * @param {string} message
    * @param {Record<string, unknown>} [details]
    */

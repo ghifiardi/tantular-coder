@@ -280,6 +280,8 @@ export async function runTask(opts) {
           // The effective timeout is min(cap, remaining run time); only the cap is recorded so evidence stays deterministic.
           limits: { maxOutputTokens: req.limits.maxOutputTokens, contextTokens: req.limits.contextTokens, requestTimeoutCapMs: opts.requestTimeoutMs ?? PER_REQUEST_TIMEOUT_MS },
           sampling: req.sampling, residency: req.residency,
+          // What the provider actually sent, where it can say (e.g. Vertex: sampling not applied, thinking level).
+          ...(typeof opts.provider.appliedSettings === 'function' ? { provider_applied: opts.provider.appliedSettings(req) } : {}),
           message_count: messages.length, tools: tools.map((t) => t.name), request_sha256: sha256(canonicalJson({ system, messages, tools })),
         });
         const t0 = performance.now();
