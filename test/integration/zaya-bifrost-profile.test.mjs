@@ -120,10 +120,10 @@ test('profile discovery: the deployment profile is built in and the generic ZAYA
   assert.equal(g.capabilities.nativeToolCalls, false, 'generic ZAYA profile makes no tool-calling claim');
   assert.equal(g.declaredLocality, 'remote');
   assert.ok(!('explicitSelectionOnly' in g) && !('pinModel' in g) && !('requireRemoteLocality' in g), 'generic profile is unchanged');
-  // the opt-in rules are scoped to the deployment-specific Bifrost profiles (a closed list): no other
-  // built-in profile sets them
+  // the opt-in rules are scoped to a closed list: the deployment-specific Bifrost profiles and the
+  // optional Vertex AI profile (covered by vertex-ai-helium.test.mjs). No other built-in profile sets them
   const optIn = [...profiles.values()].filter((x) => x.explicitSelectionOnly || x.pinModel || x.requireRemoteLocality).map((x) => x.id).sort();
-  assert.deepEqual(optIn, [QWEN_BIFROST_ID, PROFILE_ID].sort());
+  assert.deepEqual(optIn, [QWEN_BIFROST_ID, PROFILE_ID, 'gemini-helium'].sort());
   for (const other of profiles.values()) {
     if (!optIn.includes(other.id)) assert.ok(!other.explicitSelectionOnly && !other.pinModel && !other.requireRemoteLocality, other.id);
   }

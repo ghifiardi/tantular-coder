@@ -18,6 +18,10 @@ const OPTIONS = /** @type {const} */ ({
   'base-url': { type: 'string' },
   'api-key-env': { type: 'string' },
   'declare-local': { type: 'boolean' },
+  // Optional Vertex AI provider (explicit opt-in)
+  'vertex-project': { type: 'string' },
+  'vertex-location': { type: 'string' },
+  'access-token-env': { type: 'string' },
   'mock-script': { type: 'string' },
   'allow-remote-inference': { type: 'boolean' },
   reasoning: { type: 'string' },
@@ -49,6 +53,11 @@ const OPTIONS = /** @type {const} */ ({
   help: { type: 'boolean', short: 'h' },
 });
 
+export const PROVIDERS = Object.freeze(['mock', 'ollama', 'openai-compatible', 'vertex-ai']);
+const VERTEX_ONLY_OPTIONS = /** @type {const} */ (['vertex-project', 'vertex-location', 'access-token-env']);
+// --retain-reasoning: this provider never requests or returns thought text, so there is nothing to retain.
+const VERTEX_REFUSED_OPTIONS = /** @type {const} */ (['base-url', 'api-key-env', 'declare-local', 'mock-script', 'retain-reasoning']);
+
 export class UsageError extends Error {}
 
 /**
@@ -66,7 +75,16 @@ export function parseCli(argv) {
   const v = parsed.values;
   if (v.reasoning !== undefined && !['auto', 'on', 'off'].includes(v.reasoning)) throw new UsageError('--reasoning must be auto, on or off');
   if (v['evidence-level'] !== undefined && !['minimal', 'standard'].includes(v['evidence-level'])) throw new UsageError('--evidence-level must be minimal or standard');
-  if (v.provider !== undefined && !['mock', 'ollama', 'openai-compatible'].includes(v.provider)) throw new UsageError('--provider must be mock, ollama or openai-compatible');
+  if (v.provider !== undefined && !PROVIDERS.includes(v.provider)) throw new UsageError('--provider must be mock, ollama, openai-compatible or vertex-ai');
+  if (!v.help) {
+    // The Vertex AI provider is explicit opt-in: its options apply to it alone, and it takes none of
+    // the endpoint, API-key or locality options of the other providers.
+    if (v.provider !== 'vertex-ai') {
+      for (const o of VERTEX_ONLY_OPTIONS) if (v[o] !== undefined) throw new UsageError(`--${o} applies only to --provider vertex-ai`);
+    } else {
+      for (const o of VERTEX_REFUSED_OPTIONS) if (v[o] !== undefined) throw new UsageError(`--${o} does not apply to --provider vertex-ai`);
+    }
+  }
   if (v['allow-unconfined'] && !v.help) {
     // The unconfined exception is an explicit operator decision for model-driven commands only.
     if (!MODEL_COMMANDS.includes(command)) throw new UsageError(`--allow-unconfined applies only to ${MODEL_COMMANDS.join(', ')}`);
@@ -127,7 +145,7 @@ Commands
   sign-evidence <dir>    Sign a sealed run (separate from the model run) [--private-key <file> --ledger <file>]
 
 Model options
-  --provider ollama|openai-compatible|mock   (default: ollama)
+  --provider ollama|openai-compatible|mock|vertex-ai   (default: ollama; vertex-ai is never chosen implicitly)
   --model <name> | --profile <id>            (see: tantular-coder profiles)
   --base-url <url>        Provider endpoint (Ollama default http://127.0.0.1:11434)
   --api-key-env <NAME>    Environment variable holding an API key (never logged)
@@ -135,6 +153,13 @@ Model options
   --allow-remote-inference  Authorize sending repository content to a remote or cloud-backed model
   --reasoning auto|on|off (default auto = off, with bounded escalation)
   --mock-script <file>    Scripted responses for the mock provider (testing)
+
+Optional Google Vertex AI provider (remote, billed; see docs/guides/gemini-helium.md)
+  --provider vertex-ai --profile gemini-helium   Explicit opt-in; --allow-remote-inference is required
+  --vertex-project <id>   Google Cloud project ID (yours; validated, never written to evidence)
+  --vertex-location <l>   global (default) or us; the endpoint is derived, --base-url is refused
+  --access-token-env <NAME>  Environment variable holding a short-lived OAuth access token (never
+                          logged). Refresh it outside Tantular Coder; an expired token ends the run
 
 Limits (refused above hard caps: steps 10, tool calls 20, timeout 300 s, provider bytes 16 MiB)
   --max-steps n  --max-tool-calls n  --timeout-seconds n  --max-bytes-read n  --request-timeout-ms n

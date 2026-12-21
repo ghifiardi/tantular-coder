@@ -66,7 +66,7 @@ const IDENT = shape(/^[a-z0-9_-]{1,40}$/);
 /** @type {Record<string, (value: string, parent: string) => boolean>} */
 const MINIMAL_FIELDS = {
   mode: oneOf(['analyze', 'plan', 'propose', 'search', 'auto', 'on', 'off', 'permission-model', 'unconfined-exception', 'not-asserted']),
-  kind: oneOf(['mock', 'ollama', 'openai-compatible', 'remote-inference', 'retain-reasoning']),
+  kind: oneOf(['mock', 'ollama', 'openai-compatible', 'vertex-ai', 'remote-inference', 'retain-reasoning']),
   locality: oneOf(['local', 'remote', 'unverified']),
   phase: oneOf(['pre-detection', 'post-detection', 'run']),
   level: oneOf(['standard', 'minimal']),
@@ -91,7 +91,8 @@ const MINIMAL_FIELDS = {
   endpointHost: shape(/^(?:in-process|[A-Za-z0-9.-]{1,253}(?::\d{1,5})?|\[[0-9A-Fa-f:.]{2,45}\](?::\d{1,5})?)$/),
   profileId: shape(/^[A-Za-z0-9._-]{1,64}$/),
   toolCallArgsFormat: oneOf(['object', 'json-string']),
-  control: oneOf(['ollama-think', 'openai-reasoning-effort', 'chat-template-kwargs', 'none']),
+  control: oneOf(['ollama-think', 'openai-reasoning-effort', 'chat-template-kwargs', 'gemini-thinking-level', 'none']),
+  thinkingLevel: oneOf(['MINIMAL', 'LOW', 'MEDIUM', 'HIGH', 'XHIGH']),
   historyPolicy: oneOf(['strip', 'preserve-required', 'preserve-optional']),
   decodingMode: oneOf(['autoregressive', 'speculative', 'diffusion-accelerated', 'unknown']),
   levels: IDENT,
@@ -129,7 +130,7 @@ const SCHEMA_KEYS = new Set([
   'entries', 'hidden', 'hits', 'scanned', 'skipped', 'bytes', 'steps', 'tool_calls', 'bytes_read', 'policy_denials', 'max_steps',
   'max_tool_calls', 'timeout_seconds', 'max_bytes_read', 'max_retries_per_step', 'max_policy_denials', 'limit', 'sent', 'requests',
   'refused', 'measure', 'request', 'sent_total', 'refused_request', 'scope', 'max_named_entries', 'named_entries', 'omitted',
-  'grantedAt', 'rationale',
+  'grantedAt', 'rationale', 'provider_applied', 'sampling_applied', 'thinkingLevel',
   // manifest
   'schema', 'tantular_coder_version', 'run_id', 'runtime', 'node', 'platform', 'arch', 'os_release', 'permission_model_active',
   'security_exception', 'declared_by', 'verified_by_engine', 'evidence_location', 'workspace_name', 'outcome', 'telemetry',

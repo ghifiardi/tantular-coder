@@ -199,6 +199,41 @@ context supplied in the goal, after Tantular Coder rejected an earlier proposal 
 was a string; it is not a reliability measurement. See
 [`docs/guides/qwen-bifrost.md`](docs/guides/qwen-bifrost.md).
 
+## Google Gemini Helium on Vertex AI (optional)
+
+An optional provider, `vertex-ai`, talks to Google's native `generateContent` API for the model
+`gemini-helium`. It is **remote and billed**, and it is **not live-verified**: it was built from the
+published API shape and tested only against offline loopback fixtures. The default provider is
+unchanged (local Ollama), and nothing falls back to Vertex AI. The full procedure, with cost and
+privacy cautions and limitations, is in [`docs/guides/gemini-helium.md`](docs/guides/gemini-helium.md).
+
+```sh
+# You obtain the short-lived token yourself; Tantular Coder never runs gcloud or refreshes it.
+export TC_VERTEX_ACCESS_TOKEN="$(gcloud auth print-access-token)"
+
+node --permission --allow-fs-read=<WS> --allow-fs-read=<EV> --allow-fs-read=<TC> --allow-fs-write=<EV> \
+  <TC>/bin/tantular-coder.mjs analyze --workspace <WS> --evidence-dir <EV> \
+  --provider vertex-ai --profile gemini-helium --vertex-project <PROJECT_ID> \
+  --access-token-env TC_VERTEX_ACCESS_TOKEN --allow-remote-inference \
+  --max-steps 4 --max-tool-calls 6 --timeout-seconds 120 --goal "<goal>"
+```
+
+- **Explicit opt-in.** Both `--provider vertex-ai` and `--profile gemini-helium` are required, and
+  every run needs `--allow-remote-inference`. `analyze`, `plan` and `propose` are supported, with
+  the same tool validation, authorization and proposal-only patches as every other provider.
+- **Derived endpoint.** You supply your own project ID (`--vertex-project`) and optionally
+  `--vertex-location global|us`. The URL is built from them; `--base-url`, `--api-key-env` and
+  `--declare-local` are refused. Only `global` was verified; the `us` host is an assumption.
+- **Short-lived token only.** `--access-token-env` names an environment variable holding an OAuth
+  access token. An expired token ends the run (`provider_error:AUTH_REJECTED`); refresh it yourself
+  and start a new run.
+- **Cost.** Every request is billed to your project, thinking tokens included, and the conversation
+  is sent again on each step. Set `--max-steps`, `--max-tool-calls`, `--timeout-seconds` and
+  `--max-provider-bytes` before a run.
+- **Privacy.** Repository content the model asks for is sent to Google. The token, the project ID
+  and the model's opaque thought signatures are never written to evidence; signatures are replayed
+  only within one run, from process memory. Thought text is never requested.
+
 ## Checks
 
 ```sh

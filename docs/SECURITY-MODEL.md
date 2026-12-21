@@ -282,6 +282,18 @@ All T1–T23 controls are **implemented** as described in §4, except:
   `zaya-1.5-8b-diffusion-bifrost` profile is explicit opt-in, pins its model ID and always requires
   remote-inference consent. The base URL remains an operator input and is not checked against the
   deployment that was verified. See `docs/guides/zaya-bifrost.md`.
+- **The optional Vertex AI provider is not live-verified.** `--provider vertex-ai` with the profile
+  `gemini-helium` is explicit opt-in, always classified remote, and never selected or fallen back to
+  implicitly. Its endpoint is derived from an allowlisted location (`global`, `us`) and a validated
+  project ID; a base URL, an API key or a local declaration is refused. The credential is a
+  short-lived OAuth access token read from a named environment variable at each request; it is not
+  refreshed, logged or stored. Error bodies are dropped, and opaque thought signatures are held in
+  process memory for one run and never written to evidence. These controls are covered by
+  `integration/vertex-ai-helium` with offline fixtures only: no request has been sent to Google, the
+  `us` host is an assumption, and Google's handling of the content it receives is outside this
+  model. A token with broader scope than Vertex AI inference is the operator's risk; Node and the OS
+  stay in the trusted computing base, so a compromised process could read the variable. See
+  `docs/guides/gemini-helium.md`.
 - **No network permission in Node 22.** Egress control is application-level (a single choke point
   and an origin allowlist).
 - **ReDoS heuristics are not proofs.** Regex search rejects common catastrophic shapes. The literal
