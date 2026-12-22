@@ -21,6 +21,8 @@ import { createClock } from '../../src/core/clock.mjs';
 import { MockProvider } from '../../src/providers/mock.mjs';
 import { VertexAIProvider } from '../../src/providers/vertex-ai.mjs';
 import { loadProfiles } from '../../src/providers/registry.mjs';
+import { parseTextCalls, withTextCalls } from '../../src/agent/text-calls.mjs';
+import { createHostedProvider } from '../../src/agent/hosted.mjs';
 import { startServer, sendJson } from '../helpers/server.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -215,7 +217,7 @@ test('agent: files are read by line, as search results number them, and long fil
   const long = Array.from({ length: 900 }, (_, i) => `const line${i + 1} = '${'x'.repeat(20)}';`).join('\n') + '\n';
   const s = setup({
     files: { 'long.js': long },
-    scripts: [[call('search_code', { query: 'line45 |line46 ', path: 'long.js' }), call('read_file', { path: 'long.js', start_line: 45, line_count: 2 }), call('read_file', { path: 'long.js' }), call('read_file', { path: 'long.js', start_line: 9999 }), say('ok')]],
+    scripts: [[call('search_code', { query: 'line45 \\=|line46 ', path: 'long.js' }), call('read_file', { path: 'long.js', start_line: 45, line_count: 2 }), call('read_file', { path: 'long.js' }), call('read_file', { path: 'long.js', start_line: 9999 }), say('ok')]],
   });
   try {
     assert.equal((await s.session.run('look')).status, 'completed');
@@ -295,6 +297,7 @@ test('launcher: refuses its own installation, unknown options, a missing project
   assert.equal(own.status, 2);
   assert.match(own.stderr, /will not edit the copy/);
   assert.match(launch(ws, '--allow-everything').stderr, /unknown option/);
+  assert.match(launch(ws, '--hosted').stderr, /--setup-hosted/);
   assert.match(launch(ws, '--helium').stderr, /needs --vertex-project/);
   const ok = launch(ws);
   assert.equal(ok.status, 0, ok.stderr);
@@ -337,4 +340,68 @@ test('agent on the Vertex provider: parallel calls with one declined edit replay
     await srv.close();
     s.cleanup();
   }
+});
+
+test('agent on a hosted server: both APIs, consent first even on loopback, key only in the header, http refused on the internet', async () => {
+  const env = 'TC_AGENT_TEST_HOSTED_KEY';
+  process.env[env] = ['tc', 'hosted', 'synthetic', '52fe'].join('.');
+  const base = { model: 'm', reasoning: 'auto', maxResponseBytes: 1e6 };
+  assert.throws(() => createHostedProvider({ ...base, kind: 'ollama', baseUrl: 'http://gpu.example.com:11434' }), rule('HOSTED_INSECURE'));
+  assert.throws(() => createHostedProvider({ ...base, kind: 'openai-compatible', baseUrl: 'https://gpu.example.com/v1', apiKeyEnv: 'TC_UNSET_VARIABLE' }), rule('CREDENTIALS_MISSING'));
+  try {
+    for (const kind of ['openai-compatible', 'ollama']) {
+      const s = setup();
+      let n = 0;
+      const srv = await startServer((q, res) => {
+        if (q.url === '/api/show') return sendJson(res, { capabilities: ['tools', 'completion'], model_info: {}, details: {} });
+        const edit = n++ === 0;
+        const args = kind === 'ollama' ? FIX : JSON.stringify(FIX);
+        const message = { role: 'assistant', content: edit ? '' : 'Fixed.', ...(edit ? { tool_calls: [{ id: 'c1', type: 'function', function: { name: 'edit_file', arguments: args } }] } : {}) };
+        return sendJson(res, kind === 'ollama' ? { message, done: true, done_reason: 'stop' } : { choices: [{ message, finish_reason: edit ? 'tool_calls' : 'stop' }] });
+      });
+      try {
+        const make = () => createHostedProvider({ ...base, kind, baseUrl: srv.url, ...(kind === 'ollama' ? {} : { apiKeyEnv: env }) });
+        s.session.o.createProvider = make;
+        assert.equal((await s.session.run('fix')).status, 'consent_required');
+        assert.equal(srv.requests.length, 0);
+        const d = make().provider.describe();
+        s.session.o.consent.grant('remote-inference', { endpointHost: d.endpointHost, model: d.model }, 'test:grant');
+        const r = await s.session.run('fix');
+        assert.equal(r.status, 'completed', r.reason);
+        assert.match(s.read('src/math.js'), /a \+ b/);
+        if (kind !== 'ollama') assert.equal(srv.requests[0].headers.authorization, `Bearer ${process.env[env]}`);
+        assert.ok(!readFileSync(path.join(s.logs[1].dir, 'events.jsonl'), 'utf8').includes(process.env[env]));
+      } finally {
+        await srv.close();
+        s.cleanup();
+      }
+    }
+  } finally {
+    delete process.env[env];
+  }
+});
+
+test('agent: tool calls a server returns as text are read as calls, and still need approval', async () => {
+  const seen = "Let me look.\n\n<function=read_file>\n<parameter=path>\nsrc/math.js\n</parameter>\n<parameter=start_line>\n1\n</parameter>\n</function>\n</tool_call>";
+  const edit = '<tool_call>\n<function=edit_file>\n<parameter=path>\nsrc/math.js\n</parameter>\n<parameter=find>\n  return a - b;\n</parameter>\n<parameter=replace>\n  // </parameter> and </function> in code\n  return a + b;\n</parameter>\n</function>\n</tool_call>';
+  const s = setup({ scripts: [[say(seen), say(edit), say('Fixed.')], [say(edit.replaceAll('a - b', 'a + b')), say('ok')]], approve: () => ({ approve: s.session.tasks === 1 }) });
+  try {
+    const make = s.session.o.createProvider;
+    s.session.o.createProvider = () => {
+      const m = make();
+      return { ...m, provider: withTextCalls(m.provider) };
+    };
+    const r = await s.session.run('fix');
+    assert.deepEqual([r.status, r.answer, r.files], ['completed', 'Fixed.', ['src/math.js']], r.reason);
+    assert.match(s.read('src/math.js'), /\n {2}\/\/ <\/parameter> and <\/function> in code\n {2}return a \+ b;\n/);
+    const before = s.read('src/math.js');
+    await s.session.run('again');
+    assert.equal(s.read('src/math.js'), before, 'declined');
+  } finally {
+    s.cleanup();
+  }
+  const json = '<tool_call>\n{"name": "read_file", "arguments": {"path": "a"}}\n</tool_call>';
+  assert.deepEqual(parseTextCalls(`${json}\n${json}`, []).calls, Array(2).fill({ name: 'read_file', argumentsRaw: '{"path":"a"}' }));
+  assert.deepEqual(parseTextCalls('<function=repo_summary>\n</function>', []).calls, [{ name: 'repo_summary', argumentsRaw: '{}' }]);
+  for (const answer of ['plain answer', `The format is:\n${json}\nas shown above.`, 'Use `<function=x>` here.', '<function=read_file>\n<parameter=path>\ncut off']) assert.equal(parseTextCalls(answer, []), null, answer);
 });

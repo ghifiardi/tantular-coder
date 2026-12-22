@@ -10,6 +10,8 @@ commands (`analyze`, `plan`, `propose`) are unchanged and stay read-only.
 ```sh
 bin/tantular <folder>                                  # local model, profile tantular-latest
 bin/tantular <folder> --profile tantular-cyber         # another local profile
+bin/tantular --setup-hosted                            # save your own server's address, model, key
+bin/tantular <folder> --hosted                         # use the model on that server
 bin/tantular <folder> --helium --vertex-project <id>   # Gemini Helium: remote and billed
 bin/tantular <folder> -g "Fix the failing date parser" # one task, then exit
 ```
@@ -21,6 +23,18 @@ your `PATH`, for example `ln -s "$PWD/bin/tantular" /usr/local/bin/tantular`.
 Each edit is shown as a diff: answer `y`, `n`, or type what to do instead. `/undo` reverts the last
 change, `/auto` stops asking for ordinary edits, `/ask` turns that off, and Ctrl-C stops the current
 task. `/quit` leaves at any time, even while it works. Other text typed while it works is ignored.
+
+## Your own server (`--hosted`)
+
+Works with a server that offers the Ollama API or an OpenAI-compatible API with tool calling (vLLM,
+llama.cpp, gateways). Calls that such a server returns as text in the Qwen or Hermes format are read too. `--setup-hosted` lists the server's models and saves your choice in
+`~/.tantular-coder/hosted.conf`; a key goes to the macOS keychain. The server always counts as remote, so
+each session asks before sending code. Plain `http` is refused for internet addresses: use `https` or an
+SSH tunnel, for example `ssh -N -L 11435:127.0.0.1:11434 <server>` and `http://127.0.0.1:11435`.
+
+The server must allow the context the agent uses (32768 tokens; lower it with `--context-tokens`). With an
+OpenAI-compatible server the agent cannot set this, and some silently cut longer requests. If the model
+thinks at length before answering, try `--reasoning off`.
 
 ## What is enforced
 

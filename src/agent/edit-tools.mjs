@@ -184,7 +184,7 @@ const editTool = (name, description, schema) => ({
   run: (/** @type {Change} */ c, /** @type {any} */ ctx) => {
     applyChange(ctx, c);
     ctx.changes.push(c);
-    return { text: `${c.kind === 'create' ? 'created' : 'edited'} ${c.rel} (+${c.added} -${c.removed})`, data: { path: c.rel, added: c.added, removed: c.removed, sha256: sha256(c.after), applied: true } };
+    return { text: `${c.kind === 'create' ? 'created' : 'edited'} ${c.rel} (+${c.added} -${c.removed}). The file now contains exactly this change; no need to check it.`, data: { path: c.rel, added: c.added, removed: c.removed, sha256: sha256(c.after), applied: true } };
   },
 });
 

@@ -63,9 +63,19 @@ export const readLines = {
   },
 };
 
-/** @type {import('../tools/registry.mjs').Tool} search_code, where "a|b" finds either word without the regex flag */
+/** @type {import('../tools/registry.mjs').Tool} search_code, where "a|b" finds either text without the regex flag */
+const alternatives = (/** @type {string} */ q) => {
+  // Models often escape as if it were a regular expression: "foo\\(|bar" means foo( or bar.
+  const parts = q.split('|').map((p) => p.replace(/\\(.)/g, '$1'));
+  return parts.length > 1 && parts.every((p) => p.trim()) ? parts.map((p) => p.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')).join('|') : null;
+};
+
+/** @type {import('../tools/registry.mjs').Tool} */
 export const searchAny = {
   ...searchCode,
   description: 'Search text files. The query is literal text, or several alternatives separated by "|"; set regex for a restricted regular expression. path may be a directory or one file. Returns file:line matches (secrets redacted).',
-  authorize: (args, ctx) => searchCode.authorize(args.regex === undefined && /^[\p{L}\p{N}_ -]+(\|[\p{L}\p{N}_ -]+)+$/u.test(args.query) ? { ...args, regex: true } : args, ctx),
+  authorize: (args, ctx) => {
+    const query = args.regex === undefined ? alternatives(String(args.query)) : null;
+    return searchCode.authorize(query === null ? args : { ...args, query, regex: true }, ctx);
+  },
 };

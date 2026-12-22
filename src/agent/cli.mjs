@@ -17,6 +17,7 @@ import { checkEvidenceLocation } from '../audit/evidence-location.mjs';
 import { EvidenceLog } from '../audit/evidence.mjs';
 import { createClock } from '../core/clock.mjs';
 import { newRunId } from '../core/ids.mjs';
+import { createHostedProvider } from './hosted.mjs';
 import { createProvider } from '../providers/registry.mjs';
 import { validateGoal } from '../core/engine.mjs';
 import { TantularError } from '../core/errors.mjs';
@@ -28,10 +29,12 @@ export const AGENT_HELP = `Tantular Coder agent: reads and edits the code in one
 Usage: tantular [folder] [options]          (folder defaults to the current directory)
 
   --profile <id>           Local model profile (default tantular-latest; e.g. tantular-lite, tantular-cyber)
+  --hosted                 Use the model on your own server; asks before sending code
+  --setup-hosted           Save or change that server's address, model and key
   --helium                 Use Gemini Helium on Vertex AI (remote, billed); asks before sending code
   --vertex-project <id>    Google Cloud project for --helium (or set TANTULAR_VERTEX_PROJECT)
   --goal, -g <text>        Do one task, then exit
-  --context-tokens <n>     Context window to use (default 32768 local, 131072 Helium)
+  --context-tokens <n>     Context window to use (default 32768, Helium 131072)
   --reasoning auto|on|off
 
 In the session: type a task, or
@@ -121,6 +124,7 @@ export async function agentMain(argv, io) {
       options: {
         workspace: { type: 'string' }, 'evidence-dir': { type: 'string' }, provider: { type: 'string' }, profile: { type: 'string' },
         'vertex-project': { type: 'string' }, 'vertex-location': { type: 'string' }, 'access-token-env': { type: 'string' },
+        'base-url': { type: 'string' }, model: { type: 'string' }, 'api-key-env': { type: 'string' },
         'context-tokens': { type: 'string' }, reasoning: { type: 'string' }, goal: { type: 'string', short: 'g' }, help: { type: 'boolean', short: 'h' },
       },
     });
@@ -132,7 +136,9 @@ export async function agentMain(argv, io) {
     const reasoning = v.reasoning ?? 'auto';
     if (!['auto', 'on', 'off'].includes(reasoning)) throw new TantularError('USAGE', '--reasoning must be auto, on or off');
     const kind = v.provider ?? 'ollama';
-    if (kind !== 'ollama' && kind !== 'vertex-ai') throw new TantularError('USAGE', '--provider must be ollama or vertex-ai');
+    if (kind !== 'ollama' && kind !== 'vertex-ai' && kind !== 'openai-compatible') throw new TantularError('USAGE', '--provider must be ollama, openai-compatible or vertex-ai');
+    const hosted = v['base-url'];
+    if ((hosted === undefined) !== (v.model === undefined) || (kind === 'openai-compatible' && !hosted) || (kind === 'vertex-ai' && hosted) || (hosted && v.profile)) throw new TantularError('USAGE', 'a hosted model needs an address and a model, and no --profile');
     const contextTokens = Number(v['context-tokens'] ?? (kind === 'vertex-ai' ? 131072 : 32768));
     if (!Number.isInteger(contextTokens) || contextTokens < 12288 || contextTokens > 1048576) throw new TantularError('USAGE', '--context-tokens must be between 12288 and 1048576');
     if (v.goal !== undefined) validateGoal(v.goal);
@@ -155,6 +161,7 @@ export async function agentMain(argv, io) {
     const { policy, hash: policyHash } = loadPolicy();
     const workspace = Workspace.open(wsPath, { excludeIgnored: policy.workspace.excludeIgnored, denyHardlinks: policy.workspace.denyHardlinks });
     const make = () => {
+      if (hosted) return createHostedProvider({ kind: /** @type {any} */ (kind), baseUrl: hosted, model: /** @type {string} */ (v.model), apiKeyEnv: v['api-key-env'], reasoning, maxResponseBytes: policy.inference.maxResponseBytes });
       const made = createProvider({
         kind, profileId: v.profile ?? (kind === 'vertex-ai' ? 'gemini-helium' : 'tantular-latest'), maxResponseBytes: policy.inference.maxResponseBytes,
         vertexProject: v['vertex-project'], vertexLocation: v['vertex-location'], accessTokenEnv: v['access-token-env'],
