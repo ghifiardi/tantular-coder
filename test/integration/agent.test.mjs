@@ -1,0 +1,282 @@
+// The interactive coding agent (src/agent/, bin/tantular). OFFLINE: scripted mock model, temporary
+// workspaces, and launcher checks that stop before any provider is contacted.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, statSync, chmodSync, symlinkSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { makeWorkspace, tempDir, hashTree, CANARY } from '../helpers/fs.mjs';
+import { AgentSession, compactor, AGENT_BUDGETS } from '../../src/agent/session.mjs';
+import { visible } from '../../src/agent/cli.mjs';
+import { planChange, applyChange, reviewFlags } from '../../src/agent/edit-tools.mjs';
+import { runTask } from '../../src/core/engine.mjs';
+import { createToolRegistry } from '../../src/tools/registry.mjs';
+import { Workspace } from '../../src/workspace/containment.mjs';
+import { loadPolicy } from '../../src/security/policy/policy-engine.mjs';
+import { EvidenceLog, verifyEvidenceDir } from '../../src/audit/evidence.mjs';
+import { ConsentLedger } from '../../src/security/consent.mjs';
+import { createClock } from '../../src/core/clock.mjs';
+import { MockProvider } from '../../src/providers/mock.mjs';
+import { VertexAIProvider } from '../../src/providers/vertex-ai.mjs';
+import { loadProfiles } from '../../src/providers/registry.mjs';
+import { startServer, sendJson } from '../helpers/server.mjs';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const FILES = { 'src/math.js': 'export function add(a, b) {\n  return a - b;\n}\n', '.gitignore': 'dist/\n', 'README.md': '# demo\n' };
+const FIX = { path: 'src/math.js', find: 'return a - b;', replace: 'return a + b;' };
+const call = (name, args) => ({ response: { toolCalls: [{ name, arguments: args }] } });
+const say = (content) => ({ response: { content } });
+
+/** @param {any} o */
+function setup(o = {}) {
+  const w = makeWorkspace(o.files ?? FILES);
+  const workspace = Workspace.open(w.root);
+  const clock = createClock({ fixedIso: '2026-01-01T00:00:00.000Z' });
+  const { policy, hash } = loadPolicy();
+  const base = tempDir('tc-agent-ev-');
+  const asked = [];
+  const providers = [];
+  const logs = [];
+  const scripts = [...(o.scripts ?? [])];
+  const session = new AgentSession({
+    workspace, policy, policyHash: hash, consent: new ConsentLedger(clock), contextTokens: 32768, budgets: o.budgets, deterministic: true,
+    createProvider: () => {
+      const provider = new MockProvider({ script: scripts.shift() ?? [] });
+      providers.push(provider);
+      return { provider, profile: { id: 'mock', defaults: {} } };
+    },
+    createEvidence: (n) => {
+      const e = new EvidenceLog({ dir: path.join(base, `task-${n}`), clock, runId: `run-${n}` });
+      logs.push(e);
+      return e;
+    },
+    approve: async (c, signal) => {
+      asked.push(c);
+      return o.approve ? o.approve(c, { root: w.root, signal }) : { approve: true, source: 'operator' };
+    },
+  });
+  return { ...w, workspace, session, asked, providers, logs, read: (f) => readFileSync(path.join(w.root, f), 'utf8') };
+}
+const ctxOf = (s) => ({ workspace: s.workspace, changes: [], approvals: new Set() });
+const rule = (r) => (e) => e.rule === r || e.code === r;
+
+test('agent: an approved edit is written, a declined one is not, and evidence records both', async () => {
+  const s = setup({ scripts: [[call('read_file', { path: 'src/math.js' }), call('edit_file', FIX), say('Fixed add.')]] });
+  try {
+    chmodSync(path.join(s.root, 'src/math.js'), 0o755);
+    const r = await s.session.run('fix add');
+    assert.equal(r.status, 'completed', r.reason);
+    assert.match(s.read('src/math.js'), /return a \+ b;/);
+    assert.equal(statSync(path.join(s.root, 'src/math.js')).mode & 0o777, 0o755, 'the file mode is kept');
+    assert.deepEqual(readdirSync(path.join(s.root, 'src')), ['math.js'], 'no temporary file remains');
+    assert.deepEqual(r.files, ['src/math.js']);
+    assert.equal(r.unauthorizedActions, 0);
+    assert.match(s.asked[0].diff, /-  return a - b;\n\+  return a \+ b;/);
+    assert.ok(s.logs[0].events.some((e) => e.type === 'edit.approved'));
+    assert.equal(verifyEvidenceDir(s.logs[0].dir).ok, true);
+  } finally {
+    s.cleanup();
+  }
+
+  const n = setup({ scripts: [[call('edit_file', FIX), say('Left as is.')]], approve: () => ({ approve: false, reason: 'use a helper' }) });
+  try {
+    const before = hashTree(n.root);
+    const r = await n.session.run('fix add');
+    assert.equal(r.status, 'completed');
+    assert.equal(hashTree(n.root), before);
+    assert.match(n.providers[0].requests[1].messages.at(-1).content, /NOT APPLIED.*use a helper/);
+    assert.ok(n.logs[0].events.some((e) => e.type === 'tool.denied' && e.data.rule === 'operator-declined'));
+  } finally {
+    n.cleanup();
+  }
+});
+
+test('agent: approval covers one exact change; content that changed while the operator decided is not overwritten', async () => {
+  const s = setup({
+    scripts: [[call('edit_file', FIX), say('Stopped.')]],
+    approve: (_c, { root }) => {
+      writeFileSync(path.join(root, 'src/math.js'), 'export function add(a, b) {\n  return a - b; // mine\n}\n');
+      return { approve: true };
+    },
+  });
+  try {
+    await s.session.run('fix add');
+    assert.match(s.read('src/math.js'), /a - b; \/\/ mine/);
+    assert.ok(s.logs[0].events.some((e) => e.type === 'tool.denied' && e.data.rule === 'approval-required'));
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('agent: files are created only at new, visible, contained paths', () => {
+  const s = setup();
+  try {
+    const outside = tempDir('tc-agent-out-');
+    symlinkSync(outside, path.join(s.root, 'link'));
+    writeFileSync(path.join(outside, 'target.js'), 'x\n');
+    linkSync(path.join(outside, 'target.js'), path.join(s.root, 'hard.js'));
+    const ctx = ctxOf(s);
+    const create = (p) => planChange('create_file', { path: p, content: 'x\n' }, ctx);
+    for (const [p, r] of [['../x.js', 'path-traversal'], ['/etc/x', 'path-absolute'], ['link/x.js', 'symlink-denied'], ['.git/hooks/pre-commit', 'denied-directory:.git'], ['.GIT/config', 'denied-directory:.git'],
+      ['.env', 'denied-pattern:env-file'], ['a/id_rsa', 'denied-file:id_rsa'], ['dist/x.js', 'gitignored'], ['src/math.js', 'EDIT_INVALID'], ['src/math.js/x', 'not-a-directory'], ['link', 'EDIT_INVALID']]) {
+      assert.throws(() => create(p), rule(r), p);
+    }
+    assert.throws(() => planChange('edit_file', { path: 'hard.js', find: 'x', replace: 'y' }, ctx), rule('hardlink-denied'));
+    const c = create('lib/deep/new.js');
+    applyChange(ctx, c);
+    assert.equal(s.read('lib/deep/new.js'), 'x\n');
+    assert.throws(() => applyChange(ctx, c), rule('EDIT_INVALID'), 'never overwritten');
+    // a directory replaced by a link between approval and writing is refused
+    const late = create('late/x.js');
+    symlinkSync(outside, path.join(s.root, 'late'));
+    assert.throws(() => applyChange(ctx, late), rule('symlink-denied'));
+    assert.deepEqual(readdirSync(outside), ['target.js']);
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('agent: ambiguous, empty, binary and redaction-marker edits are refused', () => {
+  const s = setup({ files: { 'a.txt': 'x\nx\n', 'cfg.js': `const k = '${CANARY.github}';\nconst n = 1;\n`, 'bad.txt': 'ok\n' } });
+  try {
+    writeFileSync(path.join(s.root, 'bad.txt'), Buffer.from([0x61, 0xff, 0x62, 0x0a]));
+    const ctx = ctxOf(s);
+    const edit = (p, find, replace) => planChange('edit_file', { path: p, find, replace }, ctx);
+    for (const a of [['a.txt', 'x', 'y'], ['a.txt', 'zz', 'y'], ['a.txt', 'x\nx', 'x\nx'], ['bad.txt', 'a', 'c'], ['cfg.js', 'const n = 1;', "const k = '[REDACTED:github-token]';"]]) {
+      assert.throws(() => edit(a[0], a[1], a[2]), rule('EDIT_INVALID'), JSON.stringify(a));
+    }
+    applyChange(ctx, edit('cfg.js', 'n = 1', 'n = $&2'));
+    assert.equal(s.read('cfg.js'), `const k = '${CANARY.github}';\nconst n = $&2;\n`, 'other lines, secrets included, are untouched; replacement text is literal');
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('agent: undo restores edits and removes created files, but never discards later work', async () => {
+  const s = setup({ scripts: [[call('edit_file', FIX), call('create_file', { path: 'src/new.js', content: 'export {};\n' }), say('Done.')]] });
+  try {
+    await s.session.run('go');
+    assert.equal(s.session.undo().rel, 'src/new.js');
+    assert.equal(existsSync(path.join(s.root, 'src/new.js')), false);
+    writeFileSync(path.join(s.root, 'src/math.js'), 'mine\n');
+    assert.throws(() => s.session.undo(), rule('EDIT_CONFLICT'));
+    assert.equal(s.read('src/math.js'), 'mine\n');
+    writeFileSync(path.join(s.root, 'src/math.js'), FILES['src/math.js'].replace('a - b', 'a + b'));
+    s.session.undo();
+    assert.equal(s.read('src/math.js'), FILES['src/math.js']);
+    assert.equal(s.session.undo(), null);
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('agent: a later task gets a digest of earlier ones; interrupting a pending approval writes nothing', async () => {
+  const abort = new AbortController();
+  const s = setup({
+    scripts: [[say('It adds numbers.')], [call('edit_file', FIX), say('never sent')]],
+    approve: () => {
+      abort.abort(new Error('interrupted'));
+      return { approve: true };
+    },
+  });
+  try {
+    await s.session.run('what does it do?');
+    const r = await s.session.run('now fix it', abort.signal);
+    const first = s.providers[1].requests[0].messages[0].content;
+    assert.match(first, /<untrusted-data source="session-history"[\s\S]*It adds numbers\./);
+    assert.equal(r.status, 'cancelled');
+    assert.equal(s.read('src/math.js'), FILES['src/math.js']);
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('agent: the read-only modes and tool registry gain no write ability', async () => {
+  assert.deepEqual([...createToolRegistry().keys()].sort(), ['list_files', 'propose_patch', 'read_file', 'repo_summary', 'search_code']);
+  const s = setup();
+  try {
+    const { policy, hash } = loadPolicy();
+    const clock = createClock();
+    const opts = { goal: 'x', workspace: s.workspace, profile: {}, policy, policyHash: hash, budgets: { ...AGENT_BUDGETS }, consent: new ConsentLedger(clock) };
+    // mode "agent" without the agent's own tools is refused, and other modes ignore them
+    const bare = await runTask({ ...opts, mode: 'agent', provider: new MockProvider({ script: [] }), evidence: new EvidenceLog({ clock, runId: 'a' }) });
+    assert.equal(bare.status, 'failed');
+    const p = new MockProvider({ script: [say('report')] });
+    await runTask({ ...opts, mode: 'analyze', provider: p, evidence: new EvidenceLog({ clock, runId: 'b' }), agent: /** @type {any} */ ({ allowedTools: new Set(['edit_file']) }) });
+    assert.ok(!p.requests[0].tools.some((t) => t.name === 'edit_file'));
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('agent: old tool results are dropped to fit the context, the newest is kept', () => {
+  const big = 'x'.repeat(9000);
+  const messages = [{ role: 'user', content: 'go' }, ...[1, 2, 3].flatMap((i) => [{ role: 'assistant', content: '', toolCalls: [{ id: `${i}` }] }, { role: 'tool', content: big, toolCallId: `${i}` }])];
+  assert.equal(compactor(100000)(messages), 0);
+  assert.equal(compactor(4000)(messages), 2);
+  assert.equal(messages.at(-1).content, big);
+  assert.equal(messages.length, 7);
+});
+
+test('agent: text that could hide or repaint a diff is made visible; auto-run files are flagged', () => {
+  assert.equal(visible('a\u001b[2Kb\rc\u202ed\te\n'), 'a\\u001b[2Kb\\u000dc\\u202ed\te\n');
+  assert.deepEqual(reviewFlags('.vscode/tasks.json'), ['auto-run-config']);
+  assert.ok(reviewFlags('package.json').length && reviewFlags('.github/workflows/x.yml').length && reviewFlags('Makefile').length);
+  assert.deepEqual(reviewFlags('src/math.js'), []);
+});
+
+test('launcher: refuses its own installation, unknown options, a missing project, and an unconfined start', () => {
+  const home = tempDir('tc-agent-home-');
+  const env = { ...process.env, HOME: home, TANTULAR_NODE: process.execPath, NODE_OPTIONS: '', TANTULAR_VERTEX_PROJECT: '' };
+  const launch = (...args) => spawnSync('/bin/bash', [path.join(ROOT, 'bin', 'tantular'), ...args], { env, encoding: 'utf8', input: '' });
+  const ws = path.join(home, 'work dir & more');
+  mkdirSync(ws);
+  assert.match(launch('--help').stdout, /reads and edits the code/);
+  const own = launch(ROOT);
+  assert.equal(own.status, 2);
+  assert.match(own.stderr, /will not edit the copy/);
+  assert.match(launch(ws, '--allow-everything').stderr, /unknown option/);
+  assert.match(launch(ws, '--helium').stderr, /needs --vertex-project/);
+  const ok = launch(ws);
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.match(ok.stdout, /on this computer/);
+  const direct = spawnSync(process.execPath, [path.join(ROOT, 'bin', 'tantular-agent.mjs'), '--workspace', ws, '--evidence-dir', home], { env, encoding: 'utf8', input: '' });
+  assert.equal(direct.status, 2);
+  assert.match(direct.stderr, /permission model is not active/);
+});
+
+test('agent on the Vertex provider: parallel calls with one declined edit replay correctly; evidence stays minimal', async () => {
+  const s = setup();
+  const env = 'TC_AGENT_TEST_ACCESS_TOKEN';
+  process.env[env] = ['tc', 'agent', 'synthetic', 'token', '71ab'].join('.');
+  const profile = loadProfiles().get('gemini-helium');
+  const fc = (name, args, id) => ({ functionCall: { id, name, args }, thoughtSignature: Buffer.from(`sig-${id}`).toString('base64') });
+  const turns = [[fc('edit_file', FIX, 'c1'), fc('create_file', { path: 'no.js', content: 'x\n' }, 'c2')], [{ text: 'Fixed add only.' }]];
+  let n = 0;
+  const srv = await startServer((_q, res) => sendJson(res, { candidates: [{ content: { role: 'model', parts: turns[n++] }, finishReason: 'STOP' }] }));
+  try {
+    s.session.o.createProvider = () => ({ provider: new VertexAIProvider({ project: 'tc-synthetic-project', model: 'gemini-helium', profile, accessTokenEnv: env, maxResponseBytes: 1e6, loopbackEndpointForTests: srv.url }), profile });
+    s.session.o.approve = async (c) => ({ approve: c.kind === 'edit' });
+    const refused = await s.session.run('fix add');
+    assert.equal(refused.status, 'consent_required');
+    assert.equal(srv.requests.length, 0, 'nothing is sent without consent');
+    const d = s.session.o.createProvider().provider.describe();
+    s.session.o.consent.grant('remote-inference', { endpointHost: d.endpointHost, model: d.model }, 'test:grant');
+    const r = await s.session.run('fix add');
+    assert.equal(r.status, 'completed', r.reason);
+    assert.match(s.read('src/math.js'), /a \+ b/);
+    assert.equal(existsSync(path.join(s.root, 'no.js')), false);
+    const c = srv.requests[1].body.contents;
+    assert.deepEqual(c[1].parts, turns[0]);
+    assert.deepEqual(c[2].parts.map((p) => p.functionResponse.id), ['c1', 'c2']);
+    assert.match(c[2].parts[1].functionResponse.response.output, /NOT APPLIED/);
+    const log = readFileSync(path.join(s.logs[1].dir, 'events.jsonl'), 'utf8');
+    assert.ok(!log.includes('src/math.js') && !log.includes('return a + b'), 'paths and code are hashed');
+    assert.match(log, /"mode":"agent"/);
+  } finally {
+    delete process.env[env];
+    await srv.close();
+    s.cleanup();
+  }
+});

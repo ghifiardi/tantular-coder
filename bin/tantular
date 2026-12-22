@@ -1,0 +1,51 @@
+#!/bin/bash
+# Launcher of the coding agent: starts Node confined to this installation (read), the chosen folder and
+# a new session directory (read and write). May be symlinked into a directory on your PATH.
+set -euo pipefail
+
+self="${BASH_SOURCE[0]}"
+while [ -L "$self" ]; do
+  dir="$(cd -P "$(dirname "$self")" && pwd)"
+  self="$(readlink "$self")"
+  case "$self" in /*) ;; *) self="$dir/$self" ;; esac
+done
+install="$(cd -P "$(dirname "$self")/.." && pwd)"
+node="${TANTULAR_NODE:-node}"
+real() { "$node" -e 'process.stdout.write(require("node:fs").realpathSync.native(process.argv[1]))' -- "$1"; }
+
+folder="."
+helium=0
+project="${TANTULAR_VERTEX_PROJECT:-}"
+args=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -h|--help) exec "$node" "$install/bin/tantular-agent.mjs" --help ;;
+    --helium) helium=1; shift ;;
+    --vertex-project) project="${2:?--vertex-project needs a value}"; shift 2 ;;
+    --profile|--goal|-g|--context-tokens|--reasoning|--vertex-location) args+=("$1" "${2:?$1 needs a value}"); shift 2 ;;
+    -*) echo "error: unknown option $1 (see: tantular --help)" >&2; exit 2 ;;
+    *) folder="$1"; shift ;;
+  esac
+done
+[ -d "$folder" ] || { echo "error: no such folder: $folder" >&2; exit 2; }
+
+if [ "$helium" = 1 ]; then
+  # The project is never taken from the active gcloud configuration, which may be a production one.
+  [ -n "$project" ] || { echo "error: --helium needs --vertex-project <id> (or TANTULAR_VERTEX_PROJECT)" >&2; exit 2; }
+  TANTULAR_VERTEX_TOKEN="$(gcloud auth print-access-token)" || { echo "error: could not get a Google access token (try: gcloud auth login)" >&2; exit 2; }
+  export TANTULAR_VERTEX_TOKEN
+  args+=(--provider vertex-ai --vertex-project "$project" --access-token-env TANTULAR_VERTEX_TOKEN)
+  echo "Google Cloud project: $project"
+fi
+
+umask 077
+sessions="$HOME/.tantular-coder/agent-sessions"
+mkdir -p "$sessions"
+session="$(mktemp -d "$sessions/$(date +%Y%m%d-%H%M%S)-XXXXXX")"
+umask 022
+
+install="$(real "$install")"; folder="$(real "$folder")"; session="$(real "$session")"
+exec "$node" --permission \
+  "--allow-fs-read=$install" "--allow-fs-read=$folder" "--allow-fs-read=$session" \
+  "--allow-fs-write=$folder" "--allow-fs-write=$session" \
+  "$install/bin/tantular-agent.mjs" --workspace "$folder" --evidence-dir "$session" ${args[@]+"${args[@]}"}

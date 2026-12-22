@@ -1,0 +1,259 @@
+// @ts-check
+/**
+ * Terminal front end of the coding agent. Started by bin/tantular, which passes the permission grants:
+ * read the installation, read and write the workspace and this session's evidence directory.
+ */
+import { createInterface } from 'node:readline';
+import { parseArgs } from 'node:util';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { AgentSession } from './session.mjs';
+import { loadPolicy } from '../security/policy/policy-engine.mjs';
+import { validateLaunchConfiguration, canonicalGrantPath } from '../security/permission-boundary.mjs';
+import { ConsentLedger } from '../security/consent.mjs';
+import { Workspace } from '../workspace/containment.mjs';
+import { checkEvidenceLocation } from '../audit/evidence-location.mjs';
+import { EvidenceLog } from '../audit/evidence.mjs';
+import { createClock } from '../core/clock.mjs';
+import { newRunId } from '../core/ids.mjs';
+import { createProvider } from '../providers/registry.mjs';
+import { validateGoal } from '../core/engine.mjs';
+import { TantularError } from '../core/errors.mjs';
+
+const INSTALL_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+
+export const AGENT_HELP = `Tantular Coder agent: reads and edits the code in one folder, with your approval.
+
+Usage: tantular [folder] [options]          (folder defaults to the current directory)
+
+  --profile <id>           Local model profile (default tantular-latest; e.g. tantular-lite, tantular-cyber)
+  --helium                 Use Gemini Helium on Vertex AI (remote, billed); asks before sending code
+  --vertex-project <id>    Google Cloud project for --helium (or set TANTULAR_VERTEX_PROJECT)
+  --goal, -g <text>        Do one task, then exit
+  --context-tokens <n>     Context window to use (default 32768 local, 131072 Helium)
+  --reasoning auto|on|off
+
+In the session: type a task, or
+  /undo      undo the last applied change        /changes   list applied changes
+  /auto      stop asking for ordinary edits (sensitive files are always asked)
+  /ask       ask for every edit again            /quit      leave (also Ctrl-D)
+Ctrl-C stops the current task. The agent cannot run commands or tests.`;
+
+const ESC = '\u001b[';
+const paint = (/** @type {boolean} */ on, /** @type {string} */ code, /** @type {string} */ s) => (on ? `${ESC}${code}m${s}${ESC}0m` : s);
+
+/**
+ * Model and file text shown in the terminal: control and bidirectional characters are made visible, so
+ * they cannot hide or repaint part of a diff the operator is asked to approve.
+ * @param {string} s
+ */
+export const visible = (s) =>
+  s.replace(/\r\n/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+
+/** Lines from the terminal, or null at end of input. */
+class Input {
+  /** @param {NodeJS.ReadableStream & { isTTY?: boolean }} stdin @param {NodeJS.WritableStream} stdout */
+  constructor(stdin, stdout) {
+    this.tty = Boolean(stdin.isTTY);
+    this.rl = createInterface({ input: stdin, output: stdout, terminal: this.tty });
+    /** @type {string[]} */
+    this.lines = [];
+    /** @type {((line: string|null) => void)|null} */
+    this.waiting = null;
+    this.closed = false;
+    this.rl.on('line', (l) => {
+      if (this.waiting) this.waiting(l);
+      else this.lines.push(l);
+    });
+    this.rl.on('close', () => {
+      this.closed = true;
+      this.waiting?.(null);
+    });
+  }
+
+  /** @param {string} prompt @param {{ fresh?: boolean, signal?: AbortSignal }} [o] fresh: ignore text typed before the question @returns {Promise<string|null>} */
+  ask(prompt, o = {}) {
+    if (o.fresh && this.tty) this.lines.length = 0;
+    this.rl.setPrompt(prompt);
+    this.rl.prompt();
+    if (o.signal?.aborted) return Promise.resolve(null);
+    if (this.lines.length) return Promise.resolve(/** @type {string} */ (this.lines.shift()));
+    if (this.closed) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      const done = (/** @type {string|null} */ l) => {
+        this.waiting = null;
+        o.signal?.removeEventListener('abort', onAbort);
+        resolve(l);
+      };
+      const onAbort = () => done(null);
+      o.signal?.addEventListener('abort', onAbort, { once: true });
+      this.waiting = done;
+    });
+  }
+}
+
+/**
+ * @param {string[]} argv
+ * @param {{ stdin: any, stdout: any, stderr: any }} io
+ * @returns {Promise<number>}
+ */
+export async function agentMain(argv, io) {
+  const say = (/** @type {string} */ s = '') => void io.stdout.write(`${s}\n`);
+  const color = Boolean(io.stdout.isTTY) && !process.env.NO_COLOR;
+  /** @type {Input|null} */
+  let input = null;
+  try {
+    const { values: v } = parseArgs({
+      args: argv,
+      strict: true,
+      options: {
+        workspace: { type: 'string' }, 'evidence-dir': { type: 'string' }, provider: { type: 'string' }, profile: { type: 'string' },
+        'vertex-project': { type: 'string' }, 'vertex-location': { type: 'string' }, 'access-token-env': { type: 'string' },
+        'context-tokens': { type: 'string' }, reasoning: { type: 'string' }, goal: { type: 'string', short: 'g' }, help: { type: 'boolean', short: 'h' },
+      },
+    });
+    if (v.help) {
+      say(AGENT_HELP);
+      return 0;
+    }
+    if (!v.workspace || !v['evidence-dir']) throw new TantularError('USAGE', 'start the agent with bin/tantular');
+    const reasoning = v.reasoning ?? 'auto';
+    if (!['auto', 'on', 'off'].includes(reasoning)) throw new TantularError('USAGE', '--reasoning must be auto, on or off');
+    const kind = v.provider ?? 'ollama';
+    if (kind !== 'ollama' && kind !== 'vertex-ai') throw new TantularError('USAGE', '--provider must be ollama or vertex-ai');
+    const contextTokens = Number(v['context-tokens'] ?? (kind === 'vertex-ai' ? 131072 : 32768));
+    if (!Number.isInteger(contextTokens) || contextTokens < 12288 || contextTokens > 1048576) throw new TantularError('USAGE', '--context-tokens must be between 12288 and 1048576');
+    if (v.goal !== undefined) validateGoal(v.goal);
+
+    const wsPath = canonicalGrantPath(v.workspace);
+    const evidenceDir = canonicalGrantPath(v['evidence-dir']);
+    const install = canonicalGrantPath(INSTALL_DIR);
+    const inside = (/** @type {string} */ a, /** @type {string} */ b) => a === b || a.startsWith(b + path.sep);
+    if (inside(wsPath, install) || inside(install, wsPath)) {
+      throw new TantularError('WORKSPACE_IS_INSTALLATION', 'the agent will not edit the copy of Tantular Coder it is running from. To work on Tantular Coder itself, open a different checkout of it');
+    }
+    // Fails closed: the process must hold exactly these grants, with no child processes or workers.
+    validateLaunchConfiguration({
+      execArgv: process.execArgv, nodeOptions: process.env.NODE_OPTIONS, nodeVersion: process.version,
+      expected: { read: [install, wsPath, evidenceDir], write: [wsPath, evidenceDir] },
+      sensitive: [path.parse(install).root, canonicalGrantPath(os.homedir())],
+      permission: /** @type {any} */ (process).permission,
+    });
+
+    const { policy, hash: policyHash } = loadPolicy();
+    const workspace = Workspace.open(wsPath, { excludeIgnored: policy.workspace.excludeIgnored, denyHardlinks: policy.workspace.denyHardlinks });
+    const make = () => {
+      const made = createProvider({
+        kind, profileId: v.profile ?? (kind === 'vertex-ai' ? 'gemini-helium' : 'tantular-latest'), maxResponseBytes: policy.inference.maxResponseBytes,
+        vertexProject: v['vertex-project'], vertexLocation: v['vertex-location'], accessTokenEnv: v['access-token-env'],
+      });
+      /** @type {any} */ (made.provider).assertCredentials?.();
+      return made;
+    };
+    const d = make().provider.describe();
+    const clock = createClock();
+    const consent = new ConsentLedger(clock);
+    input = new Input(io.stdin, io.stdout);
+
+    say(paint(color, '1', 'Tantular Coder agent'));
+    say(`  folder  ${visible(workspace.root)}`);
+    say(`  model   ${visible(d.model)} (${d.locality === 'local' ? 'on this computer' : `REMOTE: ${d.endpointHost}`})`);
+    if (d.locality !== 'local') {
+      const a = await input.ask('Code from this folder will be sent to that service, and may be billed. Continue? [y/N] ', { fresh: true });
+      if (!/^y(es)?$/i.test(a?.trim() ?? '')) {
+        say('\nNothing was sent.');
+        return 0;
+      }
+      consent.grant('remote-inference', { endpointHost: d.endpointHost, model: d.model }, 'cli:agent-session-prompt');
+    }
+    if (v.goal === undefined) say('  Type a task, or /help. Every edit is shown to you before it is written.');
+
+    let auto = false;
+    const session = new AgentSession({
+      workspace, policy, policyHash, createProvider: make, consent, contextTokens, reasoning: /** @type {any} */ (reasoning),
+      permissionModel: true, confinement: { mode: 'permission-model', source: 'node --permission' },
+      createEvidence: (n) => {
+        const dir = path.join(evidenceDir, `task-${String(n).padStart(4, '0')}`);
+        checkEvidenceLocation({ dir, workspaceRoot: workspace.root, permissionModel: true });
+        return new EvidenceLog({ dir, clock, runId: newRunId() });
+      },
+      onTool: (name, args) => say(paint(color, '2', `  · ${name} ${visible(String(args.path ?? args.query ?? ''))}`)),
+      approve: async (c, signal) => {
+        say(`\n${paint(color, '1', `${c.kind === 'create' ? 'Create' : 'Edit'} ${visible(c.rel)}`)}  (+${c.added} -${c.removed})`);
+        for (const l of visible(c.diff).trimEnd().split('\n')) say(l.startsWith('+') ? paint(color, '32', l) : l.startsWith('-') ? paint(color, '31', l) : l);
+        // Test files are flagged for reviewers of proposals, but are ordinary edits here.
+        const flags = c.flags.filter((f) => f !== 'tests');
+        if (flags.length) say(paint(color, '33', `Sensitive file (${flags.join(', ')}): check this one carefully.`));
+        if (auto && !flags.length) return { approve: true, source: 'auto' };
+        for (;;) {
+          const a = await /** @type {Input} */ (input).ask('Apply? [y]es / [n]o / or type what to do instead: ', { fresh: true, signal });
+          if (a === null) return { approve: false, reason: 'no answer' };
+          const t = a.trim();
+          if (/^y(es)?$/i.test(t)) return { approve: true, source: 'operator' };
+          if (/^no?$/i.test(t)) return { approve: false };
+          if (t) return { approve: false, reason: t.slice(0, 1000) };
+        }
+      },
+    });
+
+    /** @type {AbortController|null} */
+    let running = null;
+    const interrupt = () => {
+      if (running) running.abort(new Error('interrupted'));
+      else input?.rl.close();
+    };
+    input.rl.on('SIGINT', interrupt);
+    process.on('SIGINT', interrupt);
+
+    const doTask = async (/** @type {string} */ goal) => {
+      running = new AbortController();
+      try {
+        const r = await session.run(goal, running.signal);
+        if (r.status === 'completed') say(`\n${visible(r.answer)}`);
+        else say(`\n${paint(color, '33', `Stopped: ${r.status} (${visible(r.reason)})`)}${r.status === 'budget_exhausted' ? '\nType "continue" to go on.' : ''}`);
+        if (r.files.length) say(paint(color, '2', `\nChanged: ${r.files.map(visible).join(', ')}   (/undo to revert the last change)`));
+        return r.status === 'completed' ? 0 : 1;
+      } finally {
+        running = null;
+      }
+    };
+
+    if (v.goal !== undefined) return await doTask(v.goal);
+    for (;;) {
+      const line = await input.ask(`\n${paint(color, '36', auto ? 'tantular (auto)> ' : 'tantular> ')}`);
+      if (line === null) break;
+      const t = line.trim();
+      if (!t) continue;
+      if (t === '/quit' || t === '/exit') break;
+      try {
+        if (t === '/help') say(AGENT_HELP);
+        else if (t === '/auto') {
+          auto = true;
+          say('Ordinary edits are now applied without asking. Sensitive files still ask. /ask turns this off.');
+        } else if (t === '/ask') {
+          auto = false;
+          say('Every edit asks again.');
+        } else if (t === '/changes') say(session.changes.length ? session.changes.map((c) => `  ${c.kind.padEnd(6)} ${visible(c.rel)} (+${c.added} -${c.removed})`).join('\n') : 'No changes in this session.');
+        else if (t === '/undo') {
+          const c = session.undo();
+          say(c ? `Undone: ${c.kind} ${visible(c.rel)}` : 'Nothing to undo.');
+        } else if (t.startsWith('/')) say('Unknown command. /help lists them.');
+        else await doTask(t);
+      } catch (e) {
+        if (!(e instanceof TantularError)) throw e;
+        say(`error: ${visible(e.message)}`);
+      }
+    }
+    say(`\nSession records: ${evidenceDir}`);
+    return 0;
+  } catch (e) {
+    if (e instanceof TantularError || /** @type {any} */ (e)?.code?.startsWith?.('ERR_PARSE_ARGS')) {
+      io.stderr.write(`error: ${visible(/** @type {Error} */ (e).message)}\n`);
+      return 2;
+    }
+    throw e;
+  } finally {
+    input?.rl.close();
+  }
+}

@@ -65,7 +65,7 @@ const shape = (/** @type {RegExp} */ re) => (/** @type {string} */ v) => re.test
 const IDENT = shape(/^[a-z0-9_-]{1,40}$/);
 /** @type {Record<string, (value: string, parent: string) => boolean>} */
 const MINIMAL_FIELDS = {
-  mode: oneOf(['analyze', 'plan', 'propose', 'search', 'auto', 'on', 'off', 'permission-model', 'unconfined-exception', 'not-asserted']),
+  mode: oneOf(['analyze', 'plan', 'propose', 'agent', 'search', 'auto', 'on', 'off', 'permission-model', 'unconfined-exception', 'not-asserted']),
   kind: oneOf(['mock', 'ollama', 'openai-compatible', 'vertex-ai', 'remote-inference', 'retain-reasoning']),
   locality: oneOf(['local', 'remote', 'unverified']),
   phase: oneOf(['pre-detection', 'post-detection', 'run']),
@@ -158,7 +158,7 @@ const HASHED = /^sha256:[0-9a-f]{64}$/;
 const MINIMAL_HASH_WHOLE = new Set(['args', 'rationale', 'edits']);
 const KEY_HASH = /(?:^|_)(?:sha256|hash|head)$/;
 /** Registered tool names: the only tool names kept in minimal evidence (a model-invented name is hashed). */
-const KNOWN_TOOLS = new Set(createToolRegistry().keys());
+const KNOWN_TOOLS = new Set([...createToolRegistry().keys(), 'edit_file', 'create_file']);
 const TOOL_NAME_KEYS = new Set(['tool', 'name', 'tools']);
 
 /**
