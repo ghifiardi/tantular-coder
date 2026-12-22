@@ -6,7 +6,9 @@
  */
 import { runTask } from '../core/engine.mjs';
 import { createToolRegistry } from '../tools/registry.mjs';
+import { canonicalJson } from '../audit/evidence.mjs';
 import { wrapUntrusted } from '../security/untrusted.mjs';
+import { readLines, searchAny } from './read-tools.mjs';
 import { EDIT_TOOLS, EDIT_TOOL_NAMES, planChange, undoChange } from './edit-tools.mjs';
 
 /** Per-task limits. Higher than the read-only commands' caps, because a coding task takes more steps. */
@@ -15,6 +17,8 @@ export const AGENT_REQUEST_TIMEOUT_MS = 300_000;
 export const AGENT_MAX_OUTPUT_TOKENS = 4096;
 const READ_TOOLS = ['repo_summary', 'list_files', 'read_file', 'search_code'];
 const DIGEST_TASKS = 6;
+/** A read repeated with the same arguments is answered with a reminder, and after this many the task ends. */
+const MAX_REPEATS = 4;
 const ELIDED = '[older tool result removed to save context; call the tool again if you need it]';
 
 export const AGENT_PROMPT = [
@@ -92,6 +96,10 @@ export class AgentSession {
     const { provider, profile } = this.o.createProvider();
     const evidence = this.o.createEvidence(this.tasks);
     const approvals = new Set();
+    /** @type {Set<string>} reads whose results the model can still see */
+    const seen = new Set();
+    let repeats = 0;
+    const compact = compactor(Math.max(2000, this.o.contextTokens - AGENT_MAX_OUTPUT_TOKENS - 2500)); // the rest: system prompt, tool specs, reply
     const from = this.changes.length;
     const abort = signal ?? new AbortController().signal;
     const result = await runTask({
@@ -101,17 +109,33 @@ export class AgentSession {
       signal, reasoning: this.o.reasoning ?? 'auto', requestTimeoutMs: AGENT_REQUEST_TIMEOUT_MS,
       permissionModel: this.o.permissionModel, confinement: this.o.confinement, deterministic: this.o.deterministic, minimization: {},
       agent: {
-        registry: new Map([...createToolRegistry(), ...EDIT_TOOLS.map((t) => /** @type {const} */ ([t.name, t]))]),
+        registry: new Map([...createToolRegistry(), ...[readLines, searchAny, ...EDIT_TOOLS].map((t) => /** @type {const} */ ([t.name, t]))]),
         allowedTools: new Set([...READ_TOOLS, ...EDIT_TOOL_NAMES]),
         systemPrompt: AGENT_PROMPT,
         sessionContext: this.digest(),
         toolContext: { approvals, changes: this.changes },
         maxInvalidToolRepairs: 4,
-        // The remainder covers the system prompt, the tool specs and the reply.
-        compactMessages: compactor(Math.max(2000, this.o.contextTokens - AGENT_MAX_OUTPUT_TOKENS - 2500)),
+        compactMessages: (messages) => {
+          const n = compact(messages);
+          if (n) seen.clear(); // a removed result may be asked for again
+          return n;
+        },
         beforeToolCall: async (call, toolCtx, step) => {
           this.o.onTool?.(call.name, call.arguments);
-          if (!EDIT_TOOL_NAMES.has(call.name)) return null;
+          if (!EDIT_TOOL_NAMES.has(call.name)) {
+            const key = `${call.name} ${canonicalJson(call.arguments)}`;
+            if (!seen.has(key)) {
+              seen.add(key);
+              repeats = 0;
+              return null;
+            }
+            repeats += 1;
+            return {
+              rule: 'repeated-call',
+              message: 'NOT RUN AGAIN: you already made this exact call and its result is above. Use that result, ask for something different (another start_line, path or query), make the edit, or give your answer.',
+              ...(repeats >= MAX_REPEATS ? { end: 'repeated_tool_calls' } : {}),
+            };
+          }
           let c;
           try {
             c = planChange(call.name, call.arguments, toolCtx);
@@ -119,8 +143,9 @@ export class AgentSession {
             return null; // the pipeline plans it again, and records and reports the same refusal
           }
           const d = await this.o.approve(c, abort);
-          if (!d.approve) return { declined: `NOT APPLIED: the operator declined this change to ${c.rel}.${d.reason ? ` Reason: ${d.reason}` : ''}` };
+          if (!d.approve) return { rule: 'operator-declined', message: `NOT APPLIED: the operator declined this change to ${c.rel}.${d.reason ? ` Reason: ${d.reason}` : ''}` };
           approvals.add(c.key);
+          seen.clear(); // files are about to change
           evidence.record('edit.approved', { step, call_id: call.id, tool: call.name, path: c.rel, sha256: c.key, reason: d.source === 'auto' ? 'auto' : 'operator' });
           return null;
         },

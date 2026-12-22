@@ -45,7 +45,16 @@ session="$(mktemp -d "$sessions/$(date +%Y%m%d-%H%M%S)-XXXXXX")"
 umask 022
 
 install="$(real "$install")"; folder="$(real "$folder")"; session="$(real "$session")"
+
+# Node 22.17 exposes "/" when read grants span two top-level directories in the wrong order (see
+# src/security/permission-boundary.mjs, which refuses such a start). The odd one out must come last.
+top() { local p="${1#/}"; printf '%s' "${p%%/*}"; }
+reads=("$install" "$folder" "$session")
+if [ "$(top "$folder")" = "$(top "$session")" ]; then reads=("$folder" "$session" "$install")
+elif [ "$(top "$install")" = "$(top "$session")" ]; then reads=("$install" "$session" "$folder")
+fi
+
 exec "$node" --permission \
-  "--allow-fs-read=$install" "--allow-fs-read=$folder" "--allow-fs-read=$session" \
+  "--allow-fs-read=${reads[0]}" "--allow-fs-read=${reads[1]}" "--allow-fs-read=${reads[2]}" \
   "--allow-fs-write=$folder" "--allow-fs-write=$session" \
   "$install/bin/tantular-agent.mjs" --workspace "$folder" --evidence-dir "$session" ${args[@]+"${args[@]}"}

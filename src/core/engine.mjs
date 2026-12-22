@@ -80,12 +80,12 @@ export function providerRequestBytes(provider, req) {
 /**
  * What the interactive agent (src/agent/) supplies. The read-only commands never set it, and mode
  * 'agent' is refused without it, so the policy file's modes stay the only way to run them.
- *   beforeToolCall runs before authorization and may only STOP a call (the operator declined it);
- *   it cannot authorize one: the tool's own authorize() still decides.
+ *   beforeToolCall runs before authorization and may only STOP a call (the operator declined it, or
+ *   it repeats an earlier one), or with `end` the whole task; it cannot authorize one: the tool's own authorize() still decides.
  * @typedef {{
  *   registry: Map<string, import('../tools/registry.mjs').Tool>, allowedTools: Set<string>, systemPrompt: string,
  *   toolContext: Record<string, unknown>, sessionContext?: string, maxInvalidToolRepairs?: number,
- *   beforeToolCall: (call: any, toolCtx: any, step: number) => Promise<{ declined: string } | null>,
+ *   beforeToolCall: (call: any, toolCtx: any, step: number) => Promise<{ message: string, rule: string, end?: string } | null>,
  *   compactMessages: (messages: import('../providers/provider.mjs').Message[]) => number,
  * }} AgentExtension
  */
@@ -332,8 +332,12 @@ export async function runTask(opts) {
             let result;
             const stop = agent ? await agent.beforeToolCall(call, toolCtx, step) : null;
             if (stop) {
-              evidence.record('tool.denied', { step, call_id: call.id, tool: call.name, rule: 'operator-declined' });
-              messages.push({ role: 'tool', content: stop.declined, toolCallId: call.id, toolName: call.name });
+              evidence.record('tool.denied', { step, call_id: call.id, tool: call.name, rule: stop.rule });
+              messages.push({ role: 'tool', content: stop.message, toolCallId: call.id, toolName: call.name });
+              if (stop.end) {
+                finish('incomplete', stop.end);
+                break;
+              }
               continue;
             }
             if (budget.signal.aborted) {

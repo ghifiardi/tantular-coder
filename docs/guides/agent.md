@@ -19,8 +19,8 @@ choose a binary), and Ollama for local models. To call it from anywhere, link it
 your `PATH`, for example `ln -s "$PWD/bin/tantular" /usr/local/bin/tantular`.
 
 Each edit is shown as a diff: answer `y`, `n`, or type what to do instead. `/undo` reverts the last
-change, `/auto` stops asking for ordinary edits, `/ask` turns that off, `/quit` leaves, and Ctrl-C stops
-the current task.
+change, `/auto` stops asking for ordinary edits, `/ask` turns that off, and Ctrl-C stops the current
+task. `/quit` leaves at any time, even while it works. Other text typed while it works is ignored.
 
 ## What is enforced
 
@@ -45,6 +45,7 @@ read, 4096 output tokens per reply. These are higher than the read-only commands
 ## Limitations
 
 - It cannot run commands or tests. It tells you which command to run.
+- If the model repeats the same read four times in a row, the task stops.
 - It cannot delete, rename or move files.
 - A single edit or new file is limited to about 20 KB.
 - `/undo` covers the current session only. Commit before you start.

@@ -38,7 +38,8 @@ In the session: type a task, or
   /undo      undo the last applied change        /changes   list applied changes
   /auto      stop asking for ordinary edits (sensitive files are always asked)
   /ask       ask for every edit again            /quit      leave (also Ctrl-D)
-Ctrl-C stops the current task. The agent cannot run commands or tests.`;
+Ctrl-C stops the current task. /quit works at any time; other text typed while it works is ignored.
+The agent cannot run commands or tests.`;
 
 const ESC = '\u001b[';
 const paint = (/** @type {boolean} */ on, /** @type {string} */ code, /** @type {string} */ s) => (on ? `${ESC}${code}m${s}${ESC}0m` : s);
@@ -51,8 +52,16 @@ const paint = (/** @type {boolean} */ on, /** @type {string} */ code, /** @type 
 export const visible = (s) =>
   s.replace(/\r\n/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
 
-/** Lines from the terminal, or null at end of input. */
-class Input {
+/** A task as typed, without a prompt copied along with it. @param {string} line */
+export const cleanTask = (line) => line.replace(/^(\s*tantular( \(auto\))?>)+/, '').trim();
+const isQuit = (/** @type {string} */ line) => /^\/(quit|exit)$/.test(cleanTask(line));
+
+/**
+ * Lines from the terminal, or null at end of input. In a terminal, a line that arrives while nothing is
+ * being asked goes to onExtra and is never kept: run later, it would be a task, or an answer to a
+ * question, that the operator did not mean. Piped input is kept in order.
+ */
+export class Input {
   /** @param {NodeJS.ReadableStream & { isTTY?: boolean }} stdin @param {NodeJS.WritableStream} stdout */
   constructor(stdin, stdout) {
     this.tty = Boolean(stdin.isTTY);
@@ -62,8 +71,11 @@ class Input {
     /** @type {((line: string|null) => void)|null} */
     this.waiting = null;
     this.closed = false;
+    /** @type {(line: string) => void} */
+    this.onExtra = () => {};
     this.rl.on('line', (l) => {
       if (this.waiting) this.waiting(l);
+      else if (this.tty) this.onExtra(l);
       else this.lines.push(l);
     });
     this.rl.on('close', () => {
@@ -72,9 +84,8 @@ class Input {
     });
   }
 
-  /** @param {string} prompt @param {{ fresh?: boolean, signal?: AbortSignal }} [o] fresh: ignore text typed before the question @returns {Promise<string|null>} */
+  /** @param {string} prompt @param {{ signal?: AbortSignal }} [o] @returns {Promise<string|null>} */
   ask(prompt, o = {}) {
-    if (o.fresh && this.tty) this.lines.length = 0;
     this.rl.setPrompt(prompt);
     this.rl.prompt();
     if (o.signal?.aborted) return Promise.resolve(null);
@@ -160,7 +171,7 @@ export async function agentMain(argv, io) {
     say(`  folder  ${visible(workspace.root)}`);
     say(`  model   ${visible(d.model)} (${d.locality === 'local' ? 'on this computer' : `REMOTE: ${d.endpointHost}`})`);
     if (d.locality !== 'local') {
-      const a = await input.ask('Code from this folder will be sent to that service, and may be billed. Continue? [y/N] ', { fresh: true });
+      const a = await input.ask('Code from this folder will be sent to that service, and may be billed. Continue? [y/N] ');
       if (!/^y(es)?$/i.test(a?.trim() ?? '')) {
         say('\nNothing was sent.');
         return 0;
@@ -170,6 +181,17 @@ export async function agentMain(argv, io) {
     if (v.goal === undefined) say('  Type a task, or /help. Every edit is shown to you before it is written.');
 
     let auto = false;
+    let quitting = false;
+    /** @type {AbortController|null} */
+    let running = null;
+    const quit = () => {
+      quitting = true;
+      running?.abort(new Error('interrupted'));
+    };
+    input.onExtra = (l) => {
+      if (isQuit(l)) quit();
+      else if (l.trim()) say(paint(color, '33', `  (ignored while working: ${visible(l.trim().slice(0, 60))} - wait for the prompt, or use Ctrl-C to stop, /quit to leave)`));
+    };
     const session = new AgentSession({
       workspace, policy, policyHash, createProvider: make, consent, contextTokens, reasoning: /** @type {any} */ (reasoning),
       permissionModel: true, confinement: { mode: 'permission-model', source: 'node --permission' },
@@ -178,7 +200,7 @@ export async function agentMain(argv, io) {
         checkEvidenceLocation({ dir, workspaceRoot: workspace.root, permissionModel: true });
         return new EvidenceLog({ dir, clock, runId: newRunId() });
       },
-      onTool: (name, args) => say(paint(color, '2', `  · ${name} ${visible(String(args.path ?? args.query ?? ''))}`)),
+      onTool: (name, args) => say(paint(color, '2', `  · ${name} ${visible([args.query && `"${args.query}"`, args.path, args.start_line && `from line ${args.start_line}`].filter(Boolean).join(' '))}`)),
       approve: async (c, signal) => {
         say(`\n${paint(color, '1', `${c.kind === 'create' ? 'Create' : 'Edit'} ${visible(c.rel)}`)}  (+${c.added} -${c.removed})`);
         for (const l of visible(c.diff).trimEnd().split('\n')) say(l.startsWith('+') ? paint(color, '32', l) : l.startsWith('-') ? paint(color, '31', l) : l);
@@ -187,9 +209,13 @@ export async function agentMain(argv, io) {
         if (flags.length) say(paint(color, '33', `Sensitive file (${flags.join(', ')}): check this one carefully.`));
         if (auto && !flags.length) return { approve: true, source: 'auto' };
         for (;;) {
-          const a = await /** @type {Input} */ (input).ask('Apply? [y]es / [n]o / or type what to do instead: ', { fresh: true, signal });
+          const a = await /** @type {Input} */ (input).ask('Apply? [y]es / [n]o / or type what to do instead: ', { signal });
           if (a === null) return { approve: false, reason: 'no answer' };
           const t = a.trim();
+          if (isQuit(t)) {
+            quit();
+            return { approve: false, reason: 'the operator left' };
+          }
           if (/^y(es)?$/i.test(t)) return { approve: true, source: 'operator' };
           if (/^no?$/i.test(t)) return { approve: false };
           if (t) return { approve: false, reason: t.slice(0, 1000) };
@@ -197,8 +223,6 @@ export async function agentMain(argv, io) {
       },
     });
 
-    /** @type {AbortController|null} */
-    let running = null;
     const interrupt = () => {
       if (running) running.abort(new Error('interrupted'));
       else input?.rl.close();
@@ -211,7 +235,7 @@ export async function agentMain(argv, io) {
       try {
         const r = await session.run(goal, running.signal);
         if (r.status === 'completed') say(`\n${visible(r.answer)}`);
-        else say(`\n${paint(color, '33', `Stopped: ${r.status} (${visible(r.reason)})`)}${r.status === 'budget_exhausted' ? '\nType "continue" to go on.' : ''}`);
+        else say(`\n${paint(color, '33', `Stopped: ${r.status} (${visible(r.reason)})`)}${r.status === 'budget_exhausted' ? '\nType "continue" to go on.' : r.reason === 'repeated_tool_calls' ? '\nThe model kept repeating itself. Try naming the file and function to change.' : ''}`);
         if (r.files.length) say(paint(color, '2', `\nChanged: ${r.files.map(visible).join(', ')}   (/undo to revert the last change)`));
         return r.status === 'completed' ? 0 : 1;
       } finally {
@@ -220,12 +244,12 @@ export async function agentMain(argv, io) {
     };
 
     if (v.goal !== undefined) return await doTask(v.goal);
-    for (;;) {
+    while (!quitting) {
       const line = await input.ask(`\n${paint(color, '36', auto ? 'tantular (auto)> ' : 'tantular> ')}`);
       if (line === null) break;
-      const t = line.trim();
+      const t = cleanTask(line);
       if (!t) continue;
-      if (t === '/quit' || t === '/exit') break;
+      if (isQuit(t)) break;
       try {
         if (t === '/help') say(AGENT_HELP);
         else if (t === '/auto') {

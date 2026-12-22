@@ -5,10 +5,11 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, statSync, chmodSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { makeWorkspace, tempDir, hashTree, CANARY } from '../helpers/fs.mjs';
 import { AgentSession, compactor, AGENT_BUDGETS } from '../../src/agent/session.mjs';
-import { visible } from '../../src/agent/cli.mjs';
+import { visible, cleanTask, Input } from '../../src/agent/cli.mjs';
 import { planChange, applyChange, reviewFlags } from '../../src/agent/edit-tools.mjs';
 import { runTask } from '../../src/core/engine.mjs';
 import { createToolRegistry } from '../../src/tools/registry.mjs';
@@ -210,6 +211,43 @@ test('agent: the read-only modes and tool registry gain no write ability', async
   }
 });
 
+test('agent: files are read by line, as search results number them, and long files say how to continue', async () => {
+  const long = Array.from({ length: 900 }, (_, i) => `const line${i + 1} = '${'x'.repeat(20)}';`).join('\n') + '\n';
+  const s = setup({
+    files: { 'long.js': long },
+    scripts: [[call('search_code', { query: 'line45 |line46 ', path: 'long.js' }), call('read_file', { path: 'long.js', start_line: 45, line_count: 2 }), call('read_file', { path: 'long.js' }), call('read_file', { path: 'long.js', start_line: 9999 }), say('ok')]],
+  });
+  try {
+    assert.equal((await s.session.run('look')).status, 'completed');
+    const results = s.providers[0].requests.at(-1).messages.filter((m) => m.role === 'tool').map((m) => m.content);
+    assert.match(results[0], /long\.js:45: const line45 [\s\S]*long\.js:46: const line46 /);
+    assert.match(results[1], /\(lines 45-46 of 900\)\nconst line45 = 'x+';\nconst line46 = 'x+';\n\[more: 854 lines follow; continue with start_line 47\]/);
+    const [, last, next] = /lines 1-(\d+) of 900[\s\S]*continue with start_line (\d+)\]\n<\/untrusted-data>$/.exec(results[2]);
+    assert.equal(Number(next), Number(last) + 1);
+    assert.ok(results[2].includes(`const line${last} = `) && !results[2].includes(`const line${next} = `));
+    assert.match(results[3], /has only 900 lines/);
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('agent: an identical read is not run again; a model that keeps repeating is stopped; an edit allows re-reading', async () => {
+  const read = call('read_file', { path: 'src/math.js' });
+  const s = setup({ scripts: [[read, read, read, read, read, say('never reached')], [read, call('edit_file', FIX), read, read, say('done')]] });
+  try {
+    const r = await s.session.run('loop');
+    assert.deepEqual([r.status, r.reason, r.usage.steps], ['incomplete', 'repeated_tool_calls', 5]);
+    assert.match(s.providers[0].requests[2].messages.at(-1).content, /NOT RUN AGAIN/);
+    assert.equal(verifyEvidenceDir(s.logs[0].dir).ok, true);
+    const e = await s.session.run('fix');
+    assert.equal(e.status, 'completed');
+    assert.match(s.providers[1].requests[3].messages.at(-1).content, /return a \+ b/);
+    assert.match(s.providers[1].requests[4].messages.at(-1).content, /NOT RUN AGAIN/);
+  } finally {
+    s.cleanup();
+  }
+});
+
 test('agent: old tool results are dropped to fit the context, the newest is kept', () => {
   const big = 'x'.repeat(9000);
   const messages = [{ role: 'user', content: 'go' }, ...[1, 2, 3].flatMap((i) => [{ role: 'assistant', content: '', toolCalls: [{ id: `${i}` }] }, { role: 'tool', content: big, toolCallId: `${i}` }])];
@@ -217,6 +255,26 @@ test('agent: old tool results are dropped to fit the context, the newest is kept
   assert.equal(compactor(4000)(messages), 2);
   assert.equal(messages.at(-1).content, big);
   assert.equal(messages.length, 7);
+});
+
+test('agent: in a terminal, text typed while nothing is asked is reported, never run later or taken as an answer', async () => {
+  for (const isTTY of [true, false]) {
+    const stdin = Object.assign(new PassThrough(), { isTTY });
+    const input = new Input(stdin, new PassThrough());
+    const extra = [];
+    input.onExtra = (l) => extra.push(l);
+    try {
+      const first = input.ask('> ');
+      stdin.write('one\ntwo\n');
+      assert.equal(await first, 'one');
+      const second = input.ask('Apply? ');
+      stdin.write('three\n');
+      assert.deepEqual([await second, extra], isTTY ? ['three', ['two']] : ['two', []]);
+    } finally {
+      input.rl.close();
+    }
+  }
+  assert.equal(cleanTask('tantular> tantular (auto)> fix it '), 'fix it');
 });
 
 test('agent: text that could hide or repaint a diff is made visible; auto-run files are flagged', () => {
