@@ -130,7 +130,7 @@ const SCHEMA_KEYS = new Set([
   'entries', 'hidden', 'hits', 'scanned', 'skipped', 'bytes', 'steps', 'tool_calls', 'bytes_read', 'policy_denials', 'max_steps',
   'max_tool_calls', 'timeout_seconds', 'max_bytes_read', 'max_retries_per_step', 'max_policy_denials', 'limit', 'sent', 'requests',
   'refused', 'measure', 'request', 'sent_total', 'refused_request', 'scope', 'max_named_entries', 'named_entries', 'omitted',
-  'grantedAt', 'rationale', 'provider_applied', 'sampling_applied', 'thinkingLevel',
+  'grantedAt', 'rationale', 'provider_applied', 'sampling_applied', 'thinkingLevel', 'exit_code', 'timed_out',
   // manifest
   'schema', 'tantular_coder_version', 'run_id', 'runtime', 'node', 'platform', 'arch', 'os_release', 'permission_model_active',
   'security_exception', 'declared_by', 'verified_by_engine', 'evidence_location', 'workspace_name', 'outcome', 'telemetry',
@@ -158,7 +158,7 @@ const HASHED = /^sha256:[0-9a-f]{64}$/;
 const MINIMAL_HASH_WHOLE = new Set(['args', 'rationale', 'edits']);
 const KEY_HASH = /(?:^|_)(?:sha256|hash|head)$/;
 /** Registered tool names: the only tool names kept in minimal evidence (a model-invented name is hashed). */
-const KNOWN_TOOLS = new Set([...createToolRegistry().keys(), 'edit_file', 'create_file']);
+const KNOWN_TOOLS = new Set([...createToolRegistry().keys(), 'edit_file', 'create_file', 'run_command']);
 const TOOL_NAME_KEYS = new Set(['tool', 'name', 'tools']);
 
 /**

@@ -86,6 +86,7 @@ export function providerRequestBytes(provider, req) {
  *   registry: Map<string, import('../tools/registry.mjs').Tool>, allowedTools: Set<string>, systemPrompt: string,
  *   toolContext: Record<string, unknown>, sessionContext?: string, maxInvalidToolRepairs?: number,
  *   beforeToolCall: (call: any, toolCtx: any, step: number) => Promise<{ message: string, rule: string, end?: string } | null>,
+ *   afterToolCall?: (call: any, toolCtx: any, step: number, result: import('../security/policy/authorizer.mjs').ToolResult) => Promise<string | null>,
  *   compactMessages: (messages: import('../providers/provider.mjs').Message[]) => number,
  * }} AgentExtension
  */
@@ -354,7 +355,9 @@ export async function runTask(opts) {
               }
               throw e;
             }
-            messages.push({ role: 'tool', content: result.modelContent, toolCallId: call.id, toolName: call.name });
+            // A tool that only starts its work (run_command) gets its real result here.
+            const later = agent?.afterToolCall ? await agent.afterToolCall(call, toolCtx, step, result) : null;
+            messages.push({ role: 'tool', content: later ?? result.modelContent, toolCallId: call.id, toolName: call.name });
             if (result.outcome === 'denied' && budget.recordDenial()) {
               finish('denied', `policy denial limit reached (${opts.budgets.max_policy_denials})`);
               break;

@@ -24,6 +24,26 @@ Each edit is shown as a diff: answer `y`, `n`, or type what to do instead. `/und
 change, `/auto` stops asking for ordinary edits, `/ask` turns that off, and Ctrl-C stops the current
 task. `/quit` leaves at any time, even while it works. Other text typed while it works is ignored.
 
+## Running commands (macOS)
+
+The agent can ask to run a command, usually your tests, read the result and fix what fails. You see each
+command first: `y` runs it, `a` runs it and stops asking about that exact command in this session, `n` or a
+typed instruction declines it. `/auto` does not apply to commands. A command has five minutes; Ctrl-C stops it.
+
+Commands run in the macOS sandbox. They cannot:
+
+- use the network, including servers on this computer, so tests that open a local server fail;
+- change your files: writing works only in `$TMPDIR`. Builds, formatters and installs therefore fail here;
+  run them yourself;
+- read other folders in `/Users` or `/Volumes`, or secret files such as `.env`. Programs installed inside
+  your home folder (for example with nvm or pyenv) do not run.
+
+Your environment variables are not passed on. The output goes to the model, so with a remote model it leaves
+your computer; known secret formats are removed first.
+
+A separate helper runs the commands. When a session starts it tries to break each limit, and turns commands
+off if the sandbox does not stop it. On other systems commands are off.
+
 ## Your own server (`--hosted`)
 
 Works with a server that offers the Ollama API or an OpenAI-compatible API with tool calling (vLLM,
@@ -40,7 +60,7 @@ thinks at length before answering, try `--reasoning off`.
 
 - **Confinement.** The launcher starts Node with its permission model. The process may read its own
   installation and read and write the chosen folder and its session directory, nothing else, and it
-  cannot start other programs. The agent refuses to run if the grants differ.
+  cannot start other programs (on macOS a separate, sandboxing helper does that). The agent refuses to run if the grants differ.
 - **Approval** is bound to the exact file, original content and new content, and is used once. If the
   file changes while you decide, nothing is written.
 - **Always asked, even with `/auto`:** CI files, dependency manifests, build scripts, agent and editor
@@ -58,7 +78,8 @@ read, 4096 output tokens per reply. These are higher than the read-only commands
 
 ## Limitations
 
-- It cannot run commands or tests. It tells you which command to run.
+- Commands run only on macOS, within the limits above. `sandbox-exec` is deprecated by Apple but still
+  part of macOS; if it disappears, commands turn themselves off.
 - If the model repeats the same read four times in a row, the task stops.
 - It cannot delete, rename or move files.
 - A single edit or new file is limited to about 20 KB.

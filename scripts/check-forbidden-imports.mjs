@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Enforces ADR-001 / discovery §10 T8 in shipped code (bin/, src/, benchmarks/runner.mjs):
-//  - no process-spawning, worker, VM or raw-socket modules;
+//  - no process-spawning, worker, VM or raw-socket modules, with one exception decided by the owner:
+//    child_process in src/agent/runner.mjs, which runs operator-approved commands in the macOS sandbox;
 //  - no node:http/https (all network I/O goes through fetch in src/providers/http.mjs);
 //  - fetch( only in src/providers/http.mjs (single, guarded egress point);
 //  - no eval / new Function.
@@ -11,6 +12,8 @@ import path from 'node:path';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const FORBIDDEN_MODULES = ['child_process', 'worker_threads', 'vm', 'net', 'dgram', 'cluster', 'http', 'https', 'http2', 'inspector', 'repl', 'wasi'];
+/** Exactly one module in exactly one file. */
+const MODULE_ALLOWED = new Set(['src/agent/runner.mjs:child_process']);
 const FETCH_ALLOWED = new Set(['src/providers/http.mjs']);
 
 function* walk(dir) {
@@ -28,7 +31,7 @@ const modPattern = new RegExp(`(?:from\\s*|import\\s*\\(\\s*|require\\s*\\(\\s*)
 for (const file of targets) {
   const rel = path.relative(root, file).split(path.sep).join('/');
   const src = readFileSync(file, 'utf8');
-  for (const m of src.matchAll(modPattern)) problems.push(`${rel}: imports forbidden module '${m[1]}'`);
+  for (const m of src.matchAll(modPattern)) if (!MODULE_ALLOWED.has(`${rel}:${m[1]}`)) problems.push(`${rel}: imports forbidden module '${m[1]}'`);
   if (/\beval\s*\(/.test(src)) problems.push(`${rel}: uses eval(`);
   if (/new\s+Function\s*\(/.test(src)) problems.push(`${rel}: uses new Function(`);
   if (/\bprocess\.binding\s*\(/.test(src)) problems.push(`${rel}: uses process.binding(`);

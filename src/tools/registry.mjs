@@ -6,7 +6,7 @@
  * @typedef {{ workspace: import('../workspace/containment.mjs').Workspace, policy: any,
  *             budget: import('../core/budgets.mjs').BudgetTracker, evidence: import('../audit/evidence.mjs').EvidenceLog,
  *             proposals: any[] }} ToolContext
- * @typedef {{ name: string, capability: 'read'|'propose'|'write', description: string, schema: any,
+ * @typedef {{ name: string, capability: 'read'|'propose'|'write'|'execute', description: string, schema: any,
  *             requiresConsent?: string,
  *             authorize: (args: any, ctx: ToolContext) => any,
  *             run: (prepared: any, ctx: ToolContext) => { text: string, data?: Record<string, unknown> } }} Tool

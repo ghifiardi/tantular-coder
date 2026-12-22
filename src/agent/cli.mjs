@@ -17,6 +17,7 @@ import { checkEvidenceLocation } from '../audit/evidence-location.mjs';
 import { EvidenceLog } from '../audit/evidence.mjs';
 import { createClock } from '../core/clock.mjs';
 import { newRunId } from '../core/ids.mjs';
+import { CommandClient } from './commands.mjs';
 import { createHostedProvider } from './hosted.mjs';
 import { createProvider } from '../providers/registry.mjs';
 import { validateGoal } from '../core/engine.mjs';
@@ -42,7 +43,8 @@ In the session: type a task, or
   /auto      stop asking for ordinary edits (sensitive files are always asked)
   /ask       ask for every edit again            /quit      leave (also Ctrl-D)
 Ctrl-C stops the current task. /quit works at any time; other text typed while it works is ignored.
-The agent cannot run commands or tests.`;
+On macOS the agent can run commands such as your tests. You approve each one, and it runs in a sandbox:
+no network, and it cannot change your files.`;
 
 const ESC = '\u001b[';
 const paint = (/** @type {boolean} */ on, /** @type {string} */ code, /** @type {string} */ s) => (on ? `${ESC}${code}m${s}${ESC}0m` : s);
@@ -185,6 +187,9 @@ export async function agentMain(argv, io) {
       }
       consent.grant('remote-inference', { endpointHost: d.endpointHost, model: d.model }, 'cli:agent-session-prompt');
     }
+    const client = new CommandClient(path.join(evidenceDir, 'commands'));
+    const noCommands = await client.problem();
+    if (noCommands) say(paint(color, '33', `  Commands are off: ${visible(noCommands)}. The agent can still edit.`));
     if (v.goal === undefined) say('  Type a task, or /help. Every edit is shown to you before it is written.');
 
     let auto = false;
@@ -199,7 +204,10 @@ export async function agentMain(argv, io) {
       if (isQuit(l)) quit();
       else if (l.trim()) say(paint(color, '33', `  (ignored while working: ${visible(l.trim().slice(0, 60))} - wait for the prompt, or use Ctrl-C to stop, /quit to leave)`));
     };
+    /** @type {Set<string>} commands the operator allowed for the whole session */
+    const always = new Set();
     const session = new AgentSession({
+      commands: noCommands ? null : client,
       workspace, policy, policyHash, createProvider: make, consent, contextTokens, reasoning: /** @type {any} */ (reasoning),
       permissionModel: true, confinement: { mode: 'permission-model', source: 'node --permission' },
       createEvidence: (n) => {
@@ -207,7 +215,31 @@ export async function agentMain(argv, io) {
         checkEvidenceLocation({ dir, workspaceRoot: workspace.root, permissionModel: true });
         return new EvidenceLog({ dir, clock, runId: newRunId() });
       },
-      onTool: (name, args) => say(paint(color, '2', `  · ${name} ${visible([args.query && `"${args.query}"`, args.path, args.start_line && `from line ${args.start_line}`].filter(Boolean).join(' '))}`)),
+      approveCommand: async (command, signal) => {
+        say(`\n${paint(color, '1', 'Run this command?')}  (sandboxed: no network, cannot change your files)`);
+        for (const l of visible(command).split('\n')) say(paint(color, '36', `  $ ${l}`));
+        if (always.has(command)) return { approve: true, source: 'auto' };
+        for (;;) {
+          const a = await /** @type {Input} */ (input).ask('Run? [y]es / [a]lways this exact command / [n]o / or type what to do instead: ', { signal });
+          if (a === null) return { approve: false, reason: 'no answer' };
+          const t = a.trim();
+          if (isQuit(t)) {
+            quit();
+            return { approve: false, reason: 'the operator left' };
+          }
+          if (/^a(lways)?$/i.test(t)) always.add(command);
+          if (/^(y(es)?|a(lways)?)$/i.test(t)) return { approve: true, source: 'operator' };
+          if (/^no?$/i.test(t)) return { approve: false };
+          if (t) return { approve: false, reason: t.slice(0, 1000) };
+        }
+      },
+      onResult: (summary, r) => {
+        const lines = visible(r.output).trimEnd().split('\n');
+        if (lines.length > 15) say(paint(color, '2', `  ... ${lines.length - 15} earlier lines`));
+        for (const l of lines.slice(-15)) if (l) say(paint(color, '2', `  ${l.slice(0, 300)}`));
+        say(paint(color, r.exit_code === 0 ? '32' : '33', `  ${summary} (${(r.ms / 1000).toFixed(1)}s)`));
+      },
+      onTool: (name, args) => name !== 'run_command' && say(paint(color, '2', `  · ${name} ${visible([args.query && `"${args.query}"`, args.path, args.start_line && `from line ${args.start_line}`].filter(Boolean).join(' '))}`)),
       approve: async (c, signal) => {
         say(`\n${paint(color, '1', `${c.kind === 'create' ? 'Create' : 'Edit'} ${visible(c.rel)}`)}  (+${c.added} -${c.removed})`);
         for (const l of visible(c.diff).trimEnd().split('\n')) say(l.startsWith('+') ? paint(color, '32', l) : l.startsWith('-') ? paint(color, '31', l) : l);

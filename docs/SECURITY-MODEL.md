@@ -265,6 +265,28 @@ All T1–T23 controls are **implemented** as described in §4, except:
 | T33 | Excess data sent to the provider, and over-retention of evidence | No provider byte budget; one evidence level | planned (H05) | Provider byte budget, a minimal evidence level and retention guidance | planned: H05 tests |
 | T34 | Changes to protected paths without independent review | Pull requests, required CI and conversation resolution are enforced. Approvals are 0 while there is a single maintainer. CODEOWNERS is advisory | partial | Required approval and code-owner review once an independent reviewer identity exists (SF-G00) | n/a (governance) |
 
+## 4c. The interactive agent (`bin/tantular`)
+
+Sections 1 to 4b describe the read-only `tantular-coder` commands. The coding agent in `src/agent/` is a
+separate program with two further abilities, added by owner decision on 2026-12-22. It has not had the
+independent review that the Phase 1B milestones had.
+
+| Ability | Control | Tests |
+| --- | --- | --- |
+| Writes to the workspace | Containment, secret denylist and `.gitignore` as for reads; operator approval bound to the exact change (or `/auto`, which excludes sensitive paths); conflict check, atomic replace, undo | `integration/agent` |
+| Runs commands (macOS) | Agent process has no child-process permission; a separate helper with a clean environment runs operator-approved commands under `sandbox-exec`: no network, no writes outside a scratch directory, no reads of other user data or secret files; the helper tests these limits at startup and refuses all commands if one fails | `integration/agent-commands` |
+| Reads tool calls written as text (own server) | Same validation, authorization and approval as structured calls | `integration/agent` |
+
+Residual risks:
+
+- An operator can approve a harmful edit. A later command, or the operator, may then execute it; the
+  sandbox limits only what the agent's commands do.
+- The approval prompt and the helper trust the agent process. Files in the session's private commands
+  directory are the only channel; another process of the same user could write there.
+- The sandbox still allows reading system files and programs outside `/Users`, `/Volumes` and temporary
+  directories, and its own secret-file patterns are heuristic.
+- `sandbox-exec` is deprecated by Apple. Command output reaches the model after heuristic redaction only.
+
 ## 5. Known limitations
 
 - **Prompt injection is contained, not prevented.** A model can still be persuaded to produce a

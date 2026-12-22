@@ -32,7 +32,8 @@ and §5. H05 and later milestones are not part of this prerelease.
 
 `bin/tantular` starts an interactive agent that **edits files**, with your approval, using a local
 Tantular model or Gemini Helium. It is a separate program: the `tantular-coder` commands stay
-read-only. It cannot run commands or tests. See [`docs/guides/agent.md`](docs/guides/agent.md).
+read-only. On macOS it can also run commands such as your tests: you approve each one, and it runs in a
+sandbox without network access that cannot change your files. See [`docs/guides/agent.md`](docs/guides/agent.md).
 
 ```sh
 bin/tantular <folder>

@@ -1,6 +1,7 @@
 #!/bin/bash
 # Launcher of the coding agent: starts Node confined to this installation (read), the chosen folder and
-# a new session directory (read and write). May be symlinked into a directory on your PATH.
+# a new session directory (read and write). On macOS it first starts the helper that runs approved commands
+# in a sandbox; the agent itself cannot start programs. May be symlinked into a directory on your PATH.
 set -euo pipefail
 
 self="${BASH_SOURCE[0]}"
@@ -104,6 +105,15 @@ top() { local p="${1#/}"; printf '%s' "${p%%/*}"; }
 reads=("$install" "$folder" "$session")
 if [ "$(top "$folder")" = "$(top "$session")" ]; then reads=("$folder" "$session" "$install")
 elif [ "$(top "$install")" = "$(top "$session")" ]; then reads=("$install" "$session" "$folder")
+fi
+
+if [ "$(uname)" = Darwin ]; then
+  mkdir -m 700 "$session/commands"
+  # A clean environment: no tokens. exec below keeps this process ID, so the helper sees the agent as its
+  # parent and ends with it.
+  env -i PATH="$PATH" HOME="$HOME" LANG="${LANG:-en_US.UTF-8}" "$node" --permission --allow-child-process \
+    "--allow-fs-read=$install" "--allow-fs-read=$session/commands" "--allow-fs-write=$session/commands" \
+    "$install/bin/tantular-runner.mjs" "$folder" "$session/commands" </dev/null >/dev/null 2>&1 &
 fi
 
 exec "$node" --permission \
