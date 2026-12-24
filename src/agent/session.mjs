@@ -192,6 +192,7 @@ export class AgentSession {
     const declined = [];
     let last = await this.attempt(goal, signal, { declined });
     let done = last.status === 'completed' ? last : null;
+    let doneAt = this.changes.length;
     let answer = last.answer;
     let { usage, tests } = last;
     for (let extra = 0, seen = from; extra < MAX_EXTRA_PASSES && this.o.check?.() && !signal?.aborted; extra += 1) {
@@ -204,15 +205,17 @@ export class AgentSession {
       if (last.status === 'completed') {
         answer = done && answer ? `${answer}\n\nSecond look: ${last.answer}` : last.answer;
         done = last;
+        doneAt = this.changes.length;
       } else if (done) answer = `${answer}\n\nSecond look: not finished (${last.reason}).`;
       usage = Object.fromEntries(Object.entries(usage).map(([k, v]) => [k, typeof v === 'number' ? v + (/** @type {any} */ (last.usage)[k] ?? 0) : v]));
       tests = last.tests ?? tests;
     }
     const files = [...new Set(this.changes.slice(from).flatMap((c) => (c.to ? [c.rel, c.to] : [c.rel])))];
-    // Stopping the second look does not undo finished work, but the operator who stops it wants the task to end.
-    const end = done && last.status !== 'cancelled' ? done : last;
+    // A second look that stops without changing anything leaves finished work finished. If it did change something, the
+    // files are no longer what the finished pass described. And an operator who stops it wants the task to end.
+    const end = done && doneAt === this.changes.length && last.status !== 'cancelled' ? done : last;
     this.history.push({ goal, answer: end.status === 'completed' ? answer : `(stopped: ${end.status}, ${end.reason})`, files });
-    return { ...end, answer: end.status === 'completed' ? answer : end.answer, usage, files, tests };
+    return { ...end, answer: end.status === 'completed' ? answer : end.answer, usage, files, tests, reopened: Boolean(done) && doneAt !== this.changes.length };
   }
 
   /**
