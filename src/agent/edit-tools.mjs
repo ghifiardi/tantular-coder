@@ -13,7 +13,7 @@
  * Residual risk: as for reads, a hostile local process can still race these checks.
  */
 import { randomBytes } from 'node:crypto';
-import { openSync, writeSync, fsyncSync, fchmodSync, closeSync, lstatSync, mkdirSync, renameSync, unlinkSync, constants as FS } from 'node:fs';
+import { openSync, writeSync, fchmodSync, closeSync, lstatSync, mkdirSync, renameSync, unlinkSync, constants as FS } from 'node:fs';
 import path from 'node:path';
 import { PolicyError, TantularError } from '../core/errors.mjs';
 import { sha256, canonicalJson } from '../audit/evidence.mjs';
@@ -127,11 +127,11 @@ function checkNewPath(ws, rel) {
 
 /** @param {string} abs @param {string} text @param {number} mode */
 function writeNew(abs, text, mode) {
-  const fd = openSync(abs, FS.O_WRONLY | FS.O_CREAT | FS.O_EXCL | FS.O_NOFOLLOW, mode);
+  // O_SYNC: on the disk before the file replaces another. Node.js 22.24.0 refuses fsync under its permission model.
+  const fd = openSync(abs, FS.O_WRONLY | FS.O_CREAT | FS.O_EXCL | FS.O_NOFOLLOW | FS.O_SYNC, mode);
   try {
     const buf = Buffer.from(text, 'utf8');
     for (let off = 0; off < buf.length; ) off += writeSync(fd, buf, off);
-    fsyncSync(fd);
   } catch (e) {
     unlinkSync(abs);
     throw e;
