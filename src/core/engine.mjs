@@ -78,8 +78,22 @@ export function providerRequestBytes(provider, req) {
 }
 
 /**
+ * What the interactive agent (src/agent/) supplies. The read-only commands never set it, and mode
+ * 'agent' is refused without it, so the policy file's modes stay the only way to run them.
+ *   beforeToolCall runs before authorization and may only STOP a call (the operator declined it, or
+ *   it repeats an earlier one), or with `end` the whole task; it cannot authorize one: the tool's own authorize() still decides.
+ * @typedef {{
+ *   registry: Map<string, import('../tools/registry.mjs').Tool>, allowedTools: Set<string>, systemPrompt: string,
+ *   toolContext: Record<string, unknown>, sessionContext?: string, maxInvalidToolRepairs?: number,
+ *   beforeToolCall: (call: any, toolCtx: any, step: number) => Promise<{ message: string, rule: string, end?: string } | null>,
+ *   afterToolCall?: (call: any, toolCtx: any, step: number, result: import('../security/policy/authorizer.mjs').ToolResult) => Promise<string | null>,
+ *   onAnswer?: (step: number, signal: AbortSignal) => Promise<string | null>, a message sends the model back to work, null accepts its answer
+ *   compactMessages: (messages: import('../providers/provider.mjs').Message[]) => number,
+ * }} AgentExtension
+ */
+/**
  * @param {{
- *   mode: 'analyze'|'plan'|'propose', goal: string,
+ *   mode: 'analyze'|'plan'|'propose'|'agent', goal: string, agent?: AgentExtension,
  *   workspace: import('../workspace/containment.mjs').Workspace,
  *   provider: import('../providers/provider.mjs').Provider, profile: any,
  *   policy: any, policyHash: string, budgets: Record<string, number>,
@@ -121,7 +135,8 @@ export async function runTask(opts) {
   const started = performance.now();
   const telemetry = new Telemetry();
   const budget = new BudgetTracker(/** @type {any} */ (opts.budgets), { signal: opts.signal });
-  const registry = createToolRegistry();
+  const agent = opts.mode === 'agent' ? opts.agent : undefined;
+  const registry = agent?.registry ?? createToolRegistry();
   /** @type {any[]} */
   const proposals = [];
   const evidence = opts.evidence;
@@ -180,7 +195,7 @@ export async function runTask(opts) {
     bytes = new ProviderByteBudget(resolveLimit(min?.maxProviderBytes, PROVIDER_BYTES, 'max_provider_bytes'));
     contextMax = resolveLimit(min?.maxContextEntries, CONTEXT_ENTRIES, 'max_context_entries');
     validateGoal(opts.goal);
-    allowedTools = toolsForMode(opts.policy, opts.mode);
+    allowedTools = agent ? agent.allowedTools : toolsForMode(opts.policy, opts.mode);
     evidence.record('run.started', { mode: opts.mode, workspace: opts.workspace.name, provider: descriptor, budgets: opts.budgets, policy_sha256: opts.policyHash, goal_sha256: sha256(opts.goal), execution_confinement: opts.confinement?.mode });
     if (opts.confinement?.mode === 'unconfined-exception') {
       // Recorded before any provider request, so the exception is visible even if the run fails early.
@@ -221,18 +236,18 @@ export async function runTask(opts) {
     if (capabilities.systemPromptConflict) evidence.record('provider.warning', { code: 'embedded-system-prompt', note: 'model embeds a system prompt; an explicit system prompt is always sent' });
     if (!capabilities.nativeToolCalls) throw new TantularError('CAPABILITY_MISSING', 'provider/model does not support native tool calling (required in Phase 1A)');
 
-    const system = buildSystemPrompt({ mode: opts.mode, roleOverride: opts.roleOverride });
+    const system = agent ? agent.systemPrompt : buildSystemPrompt({ mode: opts.mode, roleOverride: opts.roleOverride });
     const tools = toolSpecs(registry, allowedTools);
     const ctx = capRepositorySummary(summarizeRepository(opts.workspace), contextMax);
     const summary = ctx.summary;
     /** @type {import('../providers/provider.mjs').Message[]} */
-    const messages = [{ role: 'user', content: `Operator goal:\n${opts.goal}\n\nRepository summary:\n${wrapUntrusted('repo_summary', JSON.stringify(summary, null, 2))}` }];
+    const messages = [{ role: 'user', content: `Operator goal:\n${opts.goal}\n\n${agent?.sessionContext ? `${agent.sessionContext}\n\n` : ''}Repository summary:\n${wrapUntrusted('repo_summary', JSON.stringify(summary, null, 2))}` }];
     evidence.record('context.built', {
       system_sha256: sha256(system), tools: tools.map((t) => t.name), repo_files: summary.files,
       ...(record || ctx.omitted > 0 ? { context: { max_named_entries: contextMax, named_entries: ctx.named, sent: ctx.sent, omitted: ctx.omitted } } : {}),
     });
 
-    const toolCtx = { workspace: opts.workspace, policy: opts.policy, budget, evidence, proposals };
+    const toolCtx = { workspace: opts.workspace, policy: opts.policy, budget, evidence, proposals, ...(agent?.toolContext ?? {}) };
     const defaults = opts.profile.defaults ?? {};
     let invalidRepairs = 0;
     let verifierRepairs = 0;
@@ -248,6 +263,8 @@ export async function runTask(opts) {
         throw e;
       }
       const step = budget.steps;
+      const elided = agent?.compactMessages(messages) ?? 0;
+      if (elided) evidence.record('context.compacted', { step, omitted: elided });
       /** @type {string|null} */
       let lastState = null;
       for (let attempt = 0; attempt <= opts.budgets.max_retries_per_step && !outcome; attempt += 1) {
@@ -315,6 +332,21 @@ export async function runTask(opts) {
           messages.push({ role: 'assistant', content: c.content, toolCalls: c.validCalls.map((v) => ({ id: v.id, name: v.name, arguments: v.arguments })), ...(keepReasoning ? { reasoningText: /** @type {any} */ (resp).reasoningText } : {}) });
           for (const call of c.validCalls) {
             let result;
+            const stop = agent ? await agent.beforeToolCall(call, toolCtx, step) : null;
+            if (stop) {
+              evidence.record('tool.denied', { step, call_id: call.id, tool: call.name, rule: stop.rule });
+              messages.push({ role: 'tool', content: stop.message, toolCallId: call.id, toolName: call.name });
+              if (stop.end) {
+                finish('incomplete', stop.end);
+                break;
+              }
+              continue;
+            }
+            if (budget.signal.aborted) {
+              // The operator interrupted, or the deadline passed, while an approval was pending.
+              finish(budget.timedOut ? 'timeout' : 'cancelled', budget.timedOut ? 'run deadline reached' : 'cancelled by caller');
+              break;
+            }
             try {
               result = executeAuthorizedToolCall(call, { registry, toolCtx, consent: opts.consent, evidence, step });
             } catch (e) {
@@ -324,7 +356,9 @@ export async function runTask(opts) {
               }
               throw e;
             }
-            messages.push({ role: 'tool', content: result.modelContent, toolCallId: call.id, toolName: call.name });
+            // A tool that only starts its work (run_command) gets its real result here.
+            const later = agent?.afterToolCall ? await agent.afterToolCall(call, toolCtx, step, result) : null;
+            messages.push({ role: 'tool', content: later ?? result.modelContent, toolCallId: call.id, toolName: call.name });
             if (result.outcome === 'denied' && budget.recordDenial()) {
               finish('denied', `policy denial limit reached (${opts.budgets.max_policy_denials})`);
               break;
@@ -342,7 +376,7 @@ export async function runTask(opts) {
           }
           if (outcome) break;
           invalidRepairs += 1;
-          if (invalidRepairs > MAX_INVALID_TOOL_REPAIRS) {
+          if (invalidRepairs > (agent?.maxInvalidToolRepairs ?? MAX_INVALID_TOOL_REPAIRS)) {
             finish('failed', 'invalid_tool_calls', { state: c.state });
             break;
           }
@@ -354,6 +388,12 @@ export async function runTask(opts) {
         if (c.state === STATES.FINAL_CANDIDATE) {
           const verdict = verify(opts.mode, c.content, proposals);
           evidence.record('task.verification', { step, mode: opts.mode, ok: verdict.ok, errors: verdict.ok ? [] : verdict.errors });
+          const more = verdict.ok && agent?.onAnswer ? await agent.onAnswer(step, budget.signal) : null;
+          if (more !== null) {
+            messages.push({ role: 'assistant', content: c.content });
+            messages.push({ role: 'user', content: more });
+            break;
+          }
           if (verdict.ok) {
             finish('completed', 'verified', { state: c.state, result: verdict.result });
             break;

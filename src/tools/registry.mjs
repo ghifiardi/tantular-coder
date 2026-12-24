@@ -1,12 +1,12 @@
 // @ts-check
 /**
- * Tool registry. Only these tools exist; none writes the workspace, spawns processes or uses the
- * network.
+ * Tool registry of the read-only commands. None of these tools writes the workspace, spawns processes
+ * or uses the network. (The interactive agent adds its approval-gated edit tools in src/agent/.)
  *
  * @typedef {{ workspace: import('../workspace/containment.mjs').Workspace, policy: any,
  *             budget: import('../core/budgets.mjs').BudgetTracker, evidence: import('../audit/evidence.mjs').EvidenceLog,
  *             proposals: any[] }} ToolContext
- * @typedef {{ name: string, capability: 'read'|'propose', description: string, schema: any,
+ * @typedef {{ name: string, capability: 'read'|'propose'|'write'|'execute', description: string, schema: any,
  *             requiresConsent?: string,
  *             authorize: (args: any, ctx: ToolContext) => any,
  *             run: (prepared: any, ctx: ToolContext) => { text: string, data?: Record<string, unknown> } }} Tool

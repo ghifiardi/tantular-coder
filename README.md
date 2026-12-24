@@ -23,10 +23,22 @@ and §5. H05 and later milestones are not part of this prerelease.
 - **Does:** read files, list directories, search code and summarize a repository inside a contained
   workspace. Drives a bounded model ↔ tool loop. Validates every tool call independently of the
   model. Records a redacted, hash-chained evidence log outside the workspace.
-- **Does not:** write to the workspace, run shell commands, execute generated code, apply patches,
+- **Does not** (the `tantular-coder` commands): write to the workspace, run shell commands, execute generated code, apply patches,
   install packages or send repository content to remote inference without explicit, scoped consent.
 - **Zero dependencies:** Node.js 22.17+ built-ins only. Node.js, its runtime libraries and the
   operating system remain trusted dependencies.
+
+## Coding agent (experimental)
+
+`bin/tantular` starts an interactive agent that **edits files**, with your approval, using a local
+Tantular model or Gemini Helium. It is a separate program: the `tantular-coder` commands stay
+read-only. On macOS it can also run commands such as your tests: you approve each one, and it runs in a
+sandbox without network access that cannot change your files. It can follow project notes, run your tests
+after every change, and score a model on a small set of coding tasks. See [`docs/guides/agent.md`](docs/guides/agent.md).
+
+```sh
+bin/tantular <folder>
+```
 
 ## Quick start (offline, mock provider)
 

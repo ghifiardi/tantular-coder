@@ -1,0 +1,8 @@
+{
+  "goal": "In messages.js, make the goodbye include the lesson title: Terima kasih telah mengikuti \"<title>\". Sampai jumpa. If the lesson has no title, it must stay as it is now.",
+  "tests": "finding a place deep in a long file",
+  "solution": {
+    "deleted": [],
+    "answer": "Done."
+  }
+}

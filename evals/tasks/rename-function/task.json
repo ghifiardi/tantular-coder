@@ -1,0 +1,8 @@
+{
+  "goal": "Rename the function getUser to findUser everywhere in the project. The behaviour must stay the same.",
+  "tests": "changes across several files",
+  "solution": {
+    "deleted": [],
+    "answer": "Done."
+  }
+}

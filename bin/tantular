@@ -1,0 +1,135 @@
+#!/bin/bash
+# Launcher of the coding agent: starts Node confined to this installation (read), the chosen folder and
+# a new session directory (read and write). On macOS it first starts the helper that runs approved commands
+# in a sandbox; the agent itself cannot start programs. May be symlinked into a directory on your PATH.
+set -euo pipefail
+
+self="${BASH_SOURCE[0]}"
+while [ -L "$self" ]; do
+  dir="$(cd -P "$(dirname "$self")" && pwd)"
+  self="$(readlink "$self")"
+  case "$self" in /*) ;; *) self="$dir/$self" ;; esac
+done
+install="$(cd -P "$(dirname "$self")/.." && pwd)"
+node="${TANTULAR_NODE:-node}"
+conf="$HOME/.tantular-coder/hosted.conf"
+keychain="tantular-hosted"
+
+# Ask for the server's address, model and key, check them, and save them. The key goes to the macOS
+# keychain, typed into its own prompt: it is never an argument, never in the file and never printed.
+setup_hosted() {
+  local url key="" kind list n model i=0
+  read -r -p "Server address (e.g. https://gpu.example.com/v1 or http://127.0.0.1:11435): " url
+  url="${url%/}"
+  case "$url" in http://*|https://*) ;; *) echo "error: the address must start with https:// or http://" >&2; exit 2 ;; esac
+  # Before a key is asked for or anything is sent: the same rule the agent applies later.
+  "$node" --input-type=module -e 'const { pathToFileURL } = await import("node:url"); const m = await import(pathToFileURL(process.argv[1]).href); try { m.checkHostedAddress(process.argv[2]); } catch (e) { console.error(`error: ${e.message}`); process.exit(1); }' "$install/src/agent/hosted.mjs" "$url" || exit 2
+  read -r -p "Does it need an API key? [y/N] " n
+  case "$n" in [yY]*)
+    command -v security >/dev/null || { echo "error: saving a key needs the macOS keychain" >&2; exit 2; }
+    echo "Type the key below (nothing is shown while you type):"
+    security add-generic-password -U -a "$USER" -s "$keychain" -w
+    key="$(security find-generic-password -a "$USER" -s "$keychain" -w)" ;;
+  esac
+  get() { printf 'header = "Authorization: Bearer %s"\n' "$key" | curl -fsS --max-time 15 ${key:+-K} ${key:+-} "$1" 2>/dev/null; }
+  kind=openai-compatible
+  if [ -z "$key" ] && list="$(get "${url%/v1}/api/tags")" && [ "${url%/v1}" = "$url" ]; then kind=ollama
+  elif list="$(get "$url/models")"; then :
+  elif list="$(get "$url/v1/models")"; then url="$url/v1"
+  else echo "error: no model list at $url. Is the server running, the address right and the key valid?" >&2; exit 2; fi
+  list="$(printf '%s' "$list" | "$node" -e 'const j=JSON.parse(require("node:fs").readFileSync(0,"utf8"));for(const m of j.models??j.data??[]){const n=String(m.id??m.name??"");if(/^[\w.:\/@+-]+$/.test(n))console.log(n)}')"
+  [ -n "$list" ] || { echo "error: the server lists no models" >&2; exit 2; }
+  echo "Models on this server:"
+  while IFS= read -r model; do i=$((i+1)); echo "  $i) $model"; done <<< "$list"
+  read -r -p "Number of the model to use: " n
+  case "$n" in ''|*[!0-9]*) echo "error: type a number from the list" >&2; exit 2 ;; esac
+  model="$(printf '%s\n' "$list" | sed -n "${n}p")"
+  [ -n "$model" ] || { echo "error: no such number" >&2; exit 2; }
+  mkdir -p "$(dirname "$conf")"
+  (umask 077; printf '%s\n' "$kind" "$url" "$model" "${key:+key}" > "$conf")
+  echo "Saved. Start with: tantular . --hosted"
+}
+
+real() { "$node" -e 'process.stdout.write(require("node:fs").realpathSync.native(process.argv[1]))' -- "$1"; }
+
+folder="."
+helium=0
+hosted=0
+eval=0
+project="${TANTULAR_VERTEX_PROJECT:-}"
+args=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -h|--help) exec "$node" "$install/bin/tantular-agent.mjs" --help ;;
+    --helium) helium=1; shift ;;
+    --hosted) hosted=1; shift ;;
+    --eval) eval=1; args+=(--eval); shift ;;
+    --setup-hosted) setup_hosted; exit 0 ;;
+    --vertex-project) project="${2:?--vertex-project needs a value}"; shift 2 ;;
+    --profile|--goal|-g|--context-tokens|--reasoning|--vertex-location) args+=("$1" "${2:?$1 needs a value}"); shift 2 ;;
+    -*) echo "error: unknown option $1 (see: tantular --help)" >&2; exit 2 ;;
+    *) folder="$1"; shift ;;
+  esac
+done
+[ -d "$folder" ] || { echo "error: no such folder: $folder" >&2; exit 2; }
+
+[ "$helium$hosted" != 11 ] || { echo "error: choose --helium or --hosted" >&2; exit 2; }
+
+if [ "$hosted" = 1 ]; then
+  [ -f "$conf" ] || { echo "error: no server saved yet. Run: tantular --setup-hosted" >&2; exit 2; }
+  { read -r h_kind; read -r h_url; read -r h_model; read -r h_key || true; } < "$conf"
+  args+=(--provider "$h_kind" --base-url "$h_url" --model "$h_model")
+  if [ -n "$h_key" ]; then
+    TANTULAR_HOSTED_KEY="$(security find-generic-password -a "$USER" -s "$keychain" -w)" || { echo "error: the saved key is missing. Run: tantular --setup-hosted" >&2; exit 2; }
+    export TANTULAR_HOSTED_KEY
+    args+=(--api-key-env TANTULAR_HOSTED_KEY)
+  fi
+fi
+
+if [ "$helium" = 1 ]; then
+  # The project is never taken from the active gcloud configuration, which may be a production one.
+  [ -n "$project" ] || { echo "error: --helium needs --vertex-project <id> (or TANTULAR_VERTEX_PROJECT)" >&2; exit 2; }
+  TANTULAR_VERTEX_TOKEN="$(gcloud auth print-access-token)" || { echo "error: could not get a Google access token (try: gcloud auth login)" >&2; exit 2; }
+  export TANTULAR_VERTEX_TOKEN
+  args+=(--provider vertex-ai --vertex-project "$project" --access-token-env TANTULAR_VERTEX_TOKEN)
+  echo "Google Cloud project: $project"
+fi
+
+umask 077
+if [ "$eval" = 1 ]; then
+  # The tasks are done on copies, so the model never sees the solutions or the checks.
+  mkdir -p "$HOME/.tantular-coder/eval-work"
+  folder="$(mktemp -d "$HOME/.tantular-coder/eval-work/$(date +%Y%m%d-%H%M%S)-XXXXXX")"
+  for task in "$install"/evals/tasks/*/; do cp -R "${task}files" "$folder/$(basename "$task")"; done
+fi
+sessions="$HOME/.tantular-coder/agent-sessions"
+mkdir -p "$sessions"
+# Approvals given for a project (its notes, its test command) carry over from the latest session that has them.
+approvals="$(ls -1d "$sessions"/*/approvals.json 2>/dev/null | tail -1 || true)"
+session="$(mktemp -d "$sessions/$(date +%Y%m%d-%H%M%S)-XXXXXX")"
+[ -z "$approvals" ] || cp "$approvals" "$session/approvals-in.json"
+umask 022
+
+install="$(real "$install")"; folder="$(real "$folder")"; session="$(real "$session")"
+
+# Node 22.17 exposes "/" when read grants span two top-level directories in the wrong order (see
+# src/security/permission-boundary.mjs, which refuses such a start). The odd one out must come last.
+top() { local p="${1#/}"; printf '%s' "${p%%/*}"; }
+reads=("$install" "$folder" "$session")
+if [ "$(top "$folder")" = "$(top "$session")" ]; then reads=("$folder" "$session" "$install")
+elif [ "$(top "$install")" = "$(top "$session")" ]; then reads=("$install" "$session" "$folder")
+fi
+
+if [ "$(uname)" = Darwin ]; then
+  mkdir -m 700 "$session/commands"
+  # A clean environment: no tokens. exec below keeps this process ID, so the helper sees the agent as its
+  # parent and ends with it.
+  env -i PATH="$PATH" HOME="$HOME" LANG="${LANG:-en_US.UTF-8}" "$node" --permission --allow-child-process \
+    "--allow-fs-read=$install" "--allow-fs-read=$session/commands" "--allow-fs-write=$session/commands" \
+    "$install/bin/tantular-runner.mjs" "$folder" "$session/commands" </dev/null >/dev/null 2>&1 &
+fi
+
+exec "$node" --permission \
+  "--allow-fs-read=${reads[0]}" "--allow-fs-read=${reads[1]}" "--allow-fs-read=${reads[2]}" \
+  "--allow-fs-write=$folder" "--allow-fs-write=$session" \
+  "$install/bin/tantular-agent.mjs" --workspace "$folder" --evidence-dir "$session" ${args[@]+"${args[@]}"}

@@ -1,0 +1,8 @@
+{
+  "goal": "The total of the cart is wrong. Find every cause and fix it. Change only what is needed.",
+  "tests": "two bugs in different files",
+  "solution": {
+    "deleted": [],
+    "answer": "Done."
+  }
+}

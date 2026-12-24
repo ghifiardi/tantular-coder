@@ -1,0 +1,8 @@
+{
+  "goal": "Make duration in duration.js do what its comment says.",
+  "tests": "fixing what the tests reveal after a change",
+  "solution": {
+    "deleted": [],
+    "answer": "Done."
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "goal": "discounted in price.js accepts nonsense. Make it throw a RangeError when price is negative, or when percent is below 0 or above 100. Values that are not finite numbers must also throw a RangeError. Valid input must give the same results as before.",
+  "tests": "edge cases",
+  "solution": {
+    "deleted": [],
+    "answer": "Done."
+  }
+}

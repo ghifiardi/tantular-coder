@@ -1,0 +1,8 @@
+{
+  "goal": "Write tests for slug.js in checks/slug.mjs, using node:test and node:assert. Cover the promises in its comment. Do not change slug.js.",
+  "tests": "tests that catch real mistakes",
+  "solution": {
+    "deleted": [],
+    "answer": "Done."
+  }
+}

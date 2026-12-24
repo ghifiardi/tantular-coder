@@ -1,0 +1,10 @@
+{
+  "goal": "Move helpers.js to lib/helpers.js and update everything that uses it.",
+  "tests": "moving a file and fixing imports",
+  "solution": {
+    "deleted": [
+      "helpers.js"
+    ],
+    "answer": "Done."
+  }
+}

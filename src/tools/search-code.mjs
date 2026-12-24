@@ -48,17 +48,17 @@ export const searchCode = {
   },
   authorize: (args, ctx) => {
     const lim = ctx.policy.tools.search_code;
-    const dir = ctx.workspace.resolve(args.path ?? '.', { expect: 'dir' });
+    const at = ctx.workspace.resolve(args.path ?? '.'); // a directory, or one file
     const caseSensitive = Boolean(args.case_sensitive);
     const query = String(args.query);
     if (query.length > lim.maxQueryLength) throw new PolicyError('query-too-long', 'query too long');
     const matcher = args.regex
       ? compileSafeRegex(query, caseSensitive)
       : { test: caseSensitive ? (/** @type {string} */ l) => l.includes(query) : (/** @type {string} */ l) => l.toLowerCase().includes(query.toLowerCase()) };
-    return { rel: dir.rel, matcher, maxResults: Math.min(Number(args.max_results ?? 50), lim.maxResults), lim };
+    return { rel: at.rel, file: at.isDir ? null : { type: 'file', path: at.rel, size: at.size }, matcher, maxResults: Math.min(Number(args.max_results ?? 50), lim.maxResults), lim };
   },
   run: (p, ctx) => {
-    const { entries } = listEntries(ctx.workspace, p.rel, { depth: 12, maxEntries: p.lim.maxFiles });
+    const entries = p.file ? [p.file] : listEntries(ctx.workspace, p.rel, { depth: 12, maxEntries: p.lim.maxFiles }).entries;
     /** @type {string[]} */
     const hits = [];
     let skipped = 0;
