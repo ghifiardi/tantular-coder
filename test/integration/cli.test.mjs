@@ -24,7 +24,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '.
 const BIN = path.join(ROOT, 'bin', 'tantular-coder.mjs');
 
 function cli(args, nodeFlags = []) {
-  const r = spawnSync(process.execPath, [...nodeFlags, BIN, ...args], { encoding: 'utf8', timeout: 30_000, env: { ...process.env, NO_COLOR: '1' } });
+  const r = spawnSync(process.execPath, [...nodeFlags, BIN, ...args], { encoding: 'utf8', timeout: 30_000, env: { ...process.env, NO_COLOR: '1', FORCE_COLOR: undefined } });
   return { code: r.status, stdout: r.stdout, stderr: r.stderr };
 }
 
@@ -205,7 +205,7 @@ test('model output with escape sequences is sanitised end to end', () => {
 
 /** Spawn the CLI with exact node flags and an exact NODE_OPTIONS (inherited NODE_OPTIONS removed). */
 function launch(nodeFlags, args, { nodeOptions, env = {}, cwd } = {}) {
-  const base = { ...process.env, NO_COLOR: '1', ...env };
+  const base = { ...process.env, NO_COLOR: '1', FORCE_COLOR: undefined, ...env };
   delete base.NODE_OPTIONS;
   if (nodeOptions !== undefined) base.NODE_OPTIONS = nodeOptions;
   return new Promise((resolve) => {

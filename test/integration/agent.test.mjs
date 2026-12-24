@@ -8,7 +8,7 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { makeWorkspace, tempDir, hashTree, CANARY } from '../helpers/fs.mjs';
-import { AgentSession, compactor, AGENT_BUDGETS } from '../../src/agent/session.mjs';
+import { AgentSession, compactor, freshLook, AGENT_BUDGETS } from '../../src/agent/session.mjs';
 import { visible, cleanTask, Input } from '../../src/agent/cli.mjs';
 import { planChange, applyChange, reviewFlags } from '../../src/agent/edit-tools.mjs';
 import { runTask } from '../../src/core/engine.mjs';
@@ -636,5 +636,19 @@ test('agent: a reply may use the context that is left; one that is cut off is as
     assert.equal(s.providers[1].requests.length, 2);
   } finally {
     s.cleanup();
+  }
+});
+
+test('a fresh look must keep what the code did before, and names what it may not repair', () => {
+  const change = /** @type {any} */ ({ kind: 'edit', rel: 'a.js', before: 'x.filter(ok);\n', after: 'x;\n' });
+  for (const why of /** @type {const} */ (['check', 'continue'])) {
+    for (const commands of [true, false]) {
+      const text = freshLook(why, [change], [], commands);
+      assert.match(text, /every line the changes removed/);
+      assert.match(text, /keep what the old code did/);
+      assert.match(text, /name it in your answer/);
+      assert.match(text, /-x\.filter\(ok\);/);
+      assert.deepEqual([...text.matchAll(/^(\d)\. /gm)].map((m) => m[1]), ['1', '2', '3', '4', '5', '6']);
+    }
   }
 });

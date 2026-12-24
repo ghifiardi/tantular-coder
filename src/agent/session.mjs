@@ -70,12 +70,13 @@ export function freshLook(why, changes, declined, commands) {
       ? 'The work for this goal has already been done, by someone who may have made mistakes. Your task now is to check it and to repair what is wrong. The files contain the changes below.'
       : `An earlier attempt at this goal stopped before it was finished. ${changes.length ? 'The files contain its changes below. Keep what is right, repair what is wrong and finish the rest.' : 'It changed nothing yet.'} Work in small steps and do not think for long before you act.`,
     '1. Read the goal again, and the comments and documents that say how the code must behave. Take every rule in them one by one, and find the code that fulfils it. Read whole functions, not only the changed lines.',
-    '2. Search the project for places the change forgot: other uses of what was renamed, removed or changed, and imports that are no longer used.',
+    '2. Search the whole project, not only the files named in the goal, for places the change forgot: other uses of what was renamed, removed or changed, styles, documents, and imports that are no longer used. If such a place is in a file the goal does not let you change, leave it and name it in your answer.',
+    '3. Look at every line the changes removed. What the code did before must still work, unless the goal asks for something else: a condition, a filter, an order, an error message. Put back what was lost. If a comment and the old code disagree and the goal does not settle it, keep what the old code did and say so in your answer.',
     commands
-      ? '3. Run one script with run_command that tries every rule, with ordinary and with unusual input: empty, zero, negative, very large, repeated, exactly on a limit, several at the same time. Take the expected results from the goal and the documents, not from the code. Do not save this script in the project.'
-      : '3. Go through every rule in your head with ordinary and with unusual input: empty, zero, negative, very large, repeated, exactly on a limit, several at the same time.',
-    '4. Repair real mistakes with small edits. Leave correct work as it is: no restyling, no extra features.',
-    '5. Answer in a few sentences: what you found and changed, or that you found no mistakes. Name what you could not check.',
+      ? '4. Run one script with run_command that tries every rule, with ordinary and with unusual input: empty, zero, negative, very large, repeated, exactly on a limit, several at the same time. Take the expected results from the goal and the documents, not from the code. Do not save this script in the project.'
+      : '4. Go through every rule in your head with ordinary and with unusual input: empty, zero, negative, very large, repeated, exactly on a limit, several at the same time.',
+    '5. Repair real mistakes with small edits. Leave correct work as it is: no restyling, no extra features. Before you edit, be able to name the rule that the code breaks; if you cannot, do not edit.',
+    '6. Answer in a few sentences: what you found and changed, or that you found no mistakes. Name what you could not check.',
     ...(declined.length ? [`The operator declined some changes. Do not propose them again, and follow the reasons:\n${declined.map((d) => `- ${d}`).join('\n')}`] : []),
     ...(text.trim() ? [wrapUntrusted('changes-so-far', redactSecrets(text.trim()).text)] : []),
   ].join('\n');

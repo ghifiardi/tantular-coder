@@ -12,7 +12,7 @@ export async function everyoneActive(ids) {
   return true;
 }
 
-/** Addresses of everyone with an open task, each once, in the order of the tasks. */
+/** Addresses of the active people with an open task, each once, in the order of the tasks. */
 export async function reminders() {
   const owners = [...new Set((await allTasks()).filter((t) => !t.done).map((t) => t.owner))];
   const active = await Promise.all(owners.map(isActive));
