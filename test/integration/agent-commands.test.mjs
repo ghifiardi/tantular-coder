@@ -204,6 +204,11 @@ test('commands on macOS: the real sandbox starts and holds', { skip: process.pla
     }
     assert.equal((await run('cat a.txt | tr a-z A-Z')).output, 'HELLO\n');
     assert.equal((await run('cat src/secrets.js')).output, 'ordinary\n', 'a source file with a similar name');
+    // Here-documents, which models use to try things out, run in another shell and in the same sandbox.
+    assert.equal((await run("x='a b'; for i in $x; do echo $i; done; cat <<'E' | tr a-z A-Z\nit's $x\nE\ncat > \"$TMPDIR/new\" <<E\n$x\nE\ncat \"$TMPDIR/new\"")).output, "a\nb\nIT'S $X\na b\n");
+    const doc = await run(`cat <<E\nstart\nE\ncat .env secrets/db.txt '${elsewhere}'; cat > new.txt <<E\nx\nE\necho end`);
+    assert.match(doc.output, /start[\s\S]*end/);
+    assert.ok(!/hidden-value|other-project/.test(doc.output) && !existsSync(path.join(w.root, 'new.txt')), doc.output);
     const bad = await run(`cat .env secrets/db.txt .azure/token .pgpass conf/Service-Account.json SECRETS/DB.TXT; ls secrets; ln secrets/db.txt "$TMPDIR/hard"; ln -s "$PWD/secrets/db.txt" "$TMPDIR/soft"; cat "$TMPDIR/hard" "$TMPDIR/soft"; cp -c .pgpass "$TMPDIR/clone"; cat "$TMPDIR/clone"; cat '${elsewhere}'; ls '${os.homedir()}'; echo x > new.txt; echo x >> a.txt; rm -f a.txt; mkdir -p .git/hooks; open -a Calculator; osascript -e 'tell application "Finder" to activate'; echo end`);
     assert.ok(!/hidden-value|other-project|^db\.txt$/m.test(bad.output), bad.output);
     assert.match(bad.output, /^end$/m); // not necessarily last: errors arrive on another pipe

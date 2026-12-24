@@ -512,3 +512,22 @@ test('launcher: setup refuses an unencrypted internet address before it asks for
   }
   for (const a of ['http://127.0.0.1:11435', 'https://gpu.example.com/v1']) assert.match(setupWith(a).calls, /^curl /, a);
 });
+
+test('agent: a reply may use the context that is left; one that is cut off is asked for again with a hint, once', async () => {
+  const cut = { response: { content: '', reasoningText: 'hmm '.repeat(50), finishReason: 'length' } };
+  const s = setup({ files: { ...FILES, 'big.txt': 'word '.repeat(9000) }, scripts: [[call('read_file', { path: 'big.txt' }), cut, say('Short.')], [cut, cut]] });
+  try {
+    const r = await s.session.run('explain');
+    assert.deepEqual([r.status, r.answer], ['completed', 'Short.']);
+    const [a, b, c] = s.providers[0].requests;
+    assert.equal(a.limits.maxOutputTokens, 24576);
+    assert.ok(b.limits.maxOutputTokens < a.limits.maxOutputTokens && b.limits.maxOutputTokens >= 4096, String(b.limits.maxOutputTokens));
+    assert.equal(c.messages.length, b.messages.length + 1);
+    assert.match(c.messages.at(-1).content, /cut off/);
+    const again = await s.session.run('explain');
+    assert.deepEqual([again.status, again.reason], ['incomplete', 'incomplete_token_exhausted']);
+    assert.equal(s.providers[1].requests.length, 2);
+  } finally {
+    s.cleanup();
+  }
+});

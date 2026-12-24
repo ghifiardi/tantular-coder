@@ -83,8 +83,9 @@ each session asks before sending code. Plain `http` is refused for internet addr
 SSH tunnel, for example `ssh -N -L 11435:127.0.0.1:11434 <server>` and `http://127.0.0.1:11435`.
 
 The server must allow the context the agent uses (32768 tokens; lower it with `--context-tokens`). With an
-OpenAI-compatible server the agent cannot set this, and some silently cut longer requests. If the model
-thinks at length before answering, try `--reasoning off`.
+OpenAI-compatible server the agent cannot set this, and some silently cut longer requests. A model that
+thinks needs room for it: if a task ends with `incomplete_reasoning_exhausted`, raise `--context-tokens`, if the
+server allows that much, or try `--reasoning off`.
 
 ## Measuring a model
 
@@ -117,7 +118,7 @@ sandbox. One run is a rough indication: a difference of one or two tasks can be 
   with `tantular-coder verify-evidence <session>/task-0001`.
 
 Limits per task: 30 steps, 60 tool calls, 30 minutes (including the time you take to answer), 4 MiB
-read, 4096 output tokens per reply. These are higher than the read-only commands' caps.
+read, and per reply the output that the context has left (4096 to 24576 tokens). These are higher than the read-only commands' caps.
 
 ## Limitations
 

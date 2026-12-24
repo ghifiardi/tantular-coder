@@ -16,8 +16,14 @@ import { EDIT_TOOLS, EDIT_TOOL_NAMES, planChange, undoChange } from './edit-tool
 
 /** Per-task limits. Higher than the read-only commands' caps, because a coding task takes more steps. */
 export const AGENT_BUDGETS = Object.freeze({ max_steps: 30, max_tool_calls: 60, timeout_seconds: 1800, max_bytes_read: 4 * 1024 * 1024, max_retries_per_step: 1, max_policy_denials: 10 });
-export const AGENT_REQUEST_TIMEOUT_MS = 300_000;
-export const AGENT_MAX_OUTPUT_TOKENS = 4096;
+export const AGENT_REQUEST_TIMEOUT_MS = 600_000;
+/** A reply, with the model's thinking, may fill what the context has left, within these bounds. */
+export const AGENT_MAX_OUTPUT_TOKENS = 24_576;
+const MIN_OUTPUT_TOKENS = 4096;
+/** Kept free for a reply when old tool results are dropped. */
+const RESERVED_OUTPUT_TOKENS = 8192;
+/** System prompt and tool descriptions. */
+const FIXED_TOKENS = 2500;
 const READ_TOOLS = ['repo_summary', 'list_files', 'read_file', 'search_code'];
 const DIGEST_TASKS = 6;
 /** A read repeated with the same arguments is answered with a reminder, and after this many the task ends. */
@@ -52,6 +58,8 @@ export const agentPrompt = (commands, /** @type {{ notes?: string|null, tests?: 
 /** Rough and deliberately high: code averages a little over three bytes per token. @param {unknown} v */
 const tokens = (v) => Math.ceil(Buffer.byteLength(typeof v === 'string' ? v : JSON.stringify(v) ?? '', 'utf8') / 3);
 
+const size = (/** @type {readonly any[]} */ messages) => messages.reduce((n, m) => n + tokens(m.content) + (m.toolCalls ? tokens(m.toolCalls) : 0), 0);
+
 /**
  * Keep the conversation inside the context window by dropping the text of the oldest tool results. The
  * messages themselves stay, so calls and results still pair up.
@@ -59,7 +67,7 @@ const tokens = (v) => Math.ceil(Buffer.byteLength(typeof v === 'string' ? v : JS
  */
 export function compactor(limit) {
   return (/** @type {any[]} */ messages) => {
-    let total = messages.reduce((n, m) => n + tokens(m.content) + (m.toolCalls ? tokens(m.toolCalls) : 0), 0);
+    let total = size(messages);
     const results = messages.filter((m) => m.role === 'tool' && m.content !== ELIDED);
     let elided = 0;
     for (const m of results.slice(0, -1)) {
@@ -135,8 +143,9 @@ export class AgentSession {
     /** @type {Set<string>} reads whose results the model can still see */
     const seen = new Set();
     let repeats = 0;
-    const compact = compactor(Math.max(2000, this.o.contextTokens - AGENT_MAX_OUTPUT_TOKENS - 2500)); // the rest: system prompt, tool specs, reply
     const project = this.o.project?.() ?? { notes: null, tests: null };
+    const room = this.o.contextTokens - FIXED_TOKENS - (project.notes ? tokens(project.notes) : 0);
+    const compact = compactor(Math.max(2000, room - RESERVED_OUTPUT_TOKENS));
     const tests = commands ? project.tests : null;
     if (tests !== this.testedWith) this.tests = null; // the last result came from another command
     let tested = this.changes.length;
@@ -155,7 +164,7 @@ export class AgentSession {
     const from = this.changes.length;
     const result = await runTask({
       mode: 'agent', goal, workspace: this.o.workspace, provider,
-      profile: { ...profile, defaults: { ...profile.defaults, contextTokens: this.o.contextTokens, maxOutputTokens: AGENT_MAX_OUTPUT_TOKENS } },
+      profile: { ...profile, defaults: { ...profile.defaults, contextTokens: this.o.contextTokens, maxOutputTokens: MIN_OUTPUT_TOKENS } },
       policy: this.o.policy, policyHash: this.o.policyHash, budgets: this.o.budgets ?? AGENT_BUDGETS, evidence, consent: this.o.consent,
       signal, reasoning: this.o.reasoning ?? 'auto', requestTimeoutMs: AGENT_REQUEST_TIMEOUT_MS,
       permissionModel: this.o.permissionModel, confinement: this.o.confinement, deterministic: this.o.deterministic, minimization: {},
@@ -166,6 +175,8 @@ export class AgentSession {
         sessionContext: this.digest(),
         toolContext: { approvals, changes: this.changes, commands, commandApprovals },
         maxInvalidToolRepairs: 4,
+        // The size of the messages is an estimate, hence the margin: some servers refuse a request that could exceed the context.
+        outputTokens: (messages) => Math.max(MIN_OUTPUT_TOKENS, Math.min(AGENT_MAX_OUTPUT_TOKENS, Math.floor(room - size(messages) * 1.15))),
         compactMessages: (messages) => {
           const n = compact(messages);
           if (n) seen.clear(); // a removed result may be asked for again

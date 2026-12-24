@@ -66,10 +66,17 @@ export const SANDBOX_PROFILE = `(version 1)
 /** @typedef {{ workspace: string, dir: string, scratch: string }} Places */
 /** @typedef {(places: Places, script: string) => { file: string, args: string[] }} Wrap */
 
+/**
+ * The shell for a command. The bash of macOS writes here-documents (<<) to a system folder that the sandbox closes, with no
+ * way to choose another; zsh, reading the command as sh would, puts them where TMPPREFIX says: in the scratch directory.
+ * @param {string} script
+ */
+export const shellFor = (script) => (script.includes('<<') ? ['/bin/zsh', '--emulate', 'sh', '-f', '-c', script] : ['/bin/bash', '--noprofile', '--norc', '-c', script]);
+
 /** @type {Wrap} */
 export const macSandbox = (p, script) => ({
   file: '/usr/bin/sandbox-exec',
-  args: ['-D', `WS=${p.workspace}`, '-D', `OWN=${path.join(p.workspace, '.tantular-coder')}`, '-D', `SESSION=${p.dir}`, '-D', `SCRATCH=${p.scratch}`, '-p', SANDBOX_PROFILE, '/bin/bash', '--noprofile', '--norc', '-c', script],
+  args: ['-D', `WS=${p.workspace}`, '-D', `OWN=${path.join(p.workspace, '.tantular-coder')}`, '-D', `SESSION=${p.dir}`, '-D', `SCRATCH=${p.scratch}`, '-p', SANDBOX_PROFILE, ...shellFor(script)],
 });
 
 /**
@@ -88,7 +95,7 @@ export function runCommand(places, command, o) {
     let timedOut = false;
     let cancelled = false;
     // Only these variables: tokens in the operator's environment never reach a command.
-    const env = { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: places.scratch, TMPDIR: places.scratch, LANG: process.env.LANG ?? 'en_US.UTF-8', TERM: 'dumb', NO_COLOR: '1', CI: '1', ...o.extraEnv };
+    const env = { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: places.scratch, TMPDIR: places.scratch, TMPPREFIX: path.join(places.scratch, 'zsh'), LANG: process.env.LANG ?? 'en_US.UTF-8', TERM: 'dumb', NO_COLOR: '1', CI: '1', ...o.extraEnv };
     const child = spawn(file, args, { cwd: places.workspace, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
     const killGroup = () => {
       try {
