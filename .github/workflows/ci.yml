@@ -17,6 +17,9 @@ concurrency:
 
 jobs:
   ci:
+    # The runs on the recommended Node.js keep the names "ci (macos-latest)" and "ci (ubuntu-latest)", which the
+    # protection of main requires. The runs on the older version have it in their name.
+    name: ci (${{ matrix.os }}${{ matrix.node != '22.24.0' && format(', Node {0}', matrix.node) || '' }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
