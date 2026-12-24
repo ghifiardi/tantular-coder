@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, statSync, chmodSync, symlinkSync, writeFileSync, rmSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, chmodSync, symlinkSync, writeFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
@@ -321,6 +321,36 @@ test('launcher: refuses its own installation, unknown options, a missing project
   const direct = spawnSync(process.execPath, [path.join(ROOT, 'bin', 'tantular-agent.mjs'), '--workspace', ws, '--evidence-dir', home], { env, encoding: 'utf8', input: '' });
   assert.equal(direct.status, 2);
   assert.match(direct.stderr, /permission model is not active/);
+});
+
+test('launcher: commands get the Node.js from setup only when the operator has none that the sandbox can read', () => {
+  const ws = makeWorkspace({ 'a.js': '1' }).root;
+  const run = (theirs, installed = true) => {
+    const home = tempDir('tc-agent-home-');
+    const bin = path.join(home, 'bin');
+    const own = path.join(home, '.tantular-coder', 'node');
+    mkdirSync(bin);
+    const tool = (dir, f, body) => { mkdirSync(dir, { recursive: true }); writeFileSync(path.join(dir, f), `#!/bin/bash\n${body}\n`); chmodSync(path.join(dir, f), 0o755); };
+    tool(bin, 'uname', 'echo Darwin');
+    // stands in for starting the helper
+    tool(bin, 'env', `printf "%s\\n" "$@" > "$HOME/helper"; for a in "$@"; do case "$a" in --*) ;; */commands) echo '{"ok":false,"problem":"not started"}' > "$a/ready.json" ;; esac; done`);
+    const real = `exec '${process.execPath}' "$@"`;
+    if (installed) tool(path.join(own, 'bin'), 'node', real);
+    // For "/Users/...", which does not exist everywhere, the real path is faked.
+    if (theirs) tool(bin, 'node', real);
+    if (theirs === 'home' && installed) tool(path.join(own, 'bin'), 'node', `case "\${!#}" in "$HOME/bin/node") printf ${path.join('/Users', 'someone', 'node')} ;; *) ${real} ;; esac`);
+    const r = spawnSync('/bin/bash', [path.join(ROOT, 'bin', 'tantular'), ws], { env: { HOME: home, PATH: `${bin}:/usr/bin:/bin`, ...(theirs || installed ? {} : { TANTULAR_NODE: process.execPath }) }, encoding: 'utf8', input: '' });
+    for (let i = 0; i < 100 && !existsSync(path.join(home, 'helper')); i += 1) spawnSync('/bin/sleep', ['0.02']);
+    const args = readFileSync(path.join(home, 'helper'), 'utf8').trimEnd().split('\n');
+    const entry = args.find((a) => a.startsWith('PATH=')).slice(5).split(':');
+    return { status: r.status, at: entry.findIndex((d) => d.endsWith('/.tantular-coder/node/bin')), last: entry.length - 1, granted: args.some((a) => a.endsWith('/.tantular-coder/node')) };
+  };
+  const mine = run('system');
+  const closed = realpathSync(tempDir('tc-agent-home-')).startsWith('/Users/'); // where the test itself may live on a Mac
+  assert.deepEqual([mine.at, mine.granted], [closed ? 0 : mine.last, true], 'their own Node.js comes first');
+  assert.deepEqual([run('home').at, run('home').granted], [0, true]);
+  assert.deepEqual([run(null).at], [0]);
+  assert.deepEqual([run('system', false).at, run('system', false).granted], [-1, false]);
 });
 
 test('agent on the Vertex provider: parallel calls with one declined edit replay correctly; evidence stays minimal', async () => {

@@ -200,7 +200,7 @@ export class AgentSession {
       seen = this.changes.length;
       this.o.onPass?.(why);
       const look = freshLook(why, this.changes.slice(from), declined, Boolean(this.o.commands));
-      last = await this.attempt(goal, signal, { declined, look, before: tests?.before ?? null });
+      last = await this.attempt(goal, signal, { declined, look, before: tests?.before ?? null, tested: last.tested });
       if (last.status === 'completed') {
         answer = done && answer ? `${answer}\n\nSecond look: ${last.answer}` : last.answer;
         done = last;
@@ -218,7 +218,8 @@ export class AgentSession {
   /**
    * One pass over a task, with a context of its own.
    * @param {string} goal @param {AbortSignal|undefined} signal
-   * @param {{ declined: string[], look?: string, before?: 'pass'|'fail'|null }} pass
+   * @param {{ declined: string[], look?: string, before?: 'pass'|'fail'|null, tested?: number }} pass
+   *   tested: how many of the session's changes the tests have seen, when an earlier pass stopped before it ran them
    */
   async attempt(goal, signal, pass) {
     this.tasks += 1;
@@ -235,7 +236,7 @@ export class AgentSession {
     const compact = compactor(Math.max(2000, room - RESERVED_OUTPUT_TOKENS));
     const tests = commands ? project.tests : null;
     if (tests !== this.testedWith) this.tests = null; // the last result came from another command
-    let tested = this.changes.length;
+    let tested = pass.tested ?? this.changes.length;
     let rounds = 0;
     /** @type {'pass'|'fail'|null} */
     let before = pass.before ?? null;
@@ -335,7 +336,9 @@ export class AgentSession {
     });
     const files = [...new Set(this.changes.slice(from).flatMap((c) => (c.to ? [c.rel, c.to] : [c.rel])))];
     const answer = result.result?.report ?? '';
-    return { ...result, answer, files, tests: tests && files.length ? { before, after } : null };
+    // A result from before the last changes says nothing about them, so the next task must not start from it.
+    if (this.changes.slice(tested).some(isCode)) this.tests = null;
+    return { ...result, answer, files, tested, tests: tests && (files.length || after) ? { before, after } : null };
   }
 
   /** Undo the most recent change that is still applied. @returns {import('./edit-tools.mjs').Change|null} */

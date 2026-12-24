@@ -235,11 +235,23 @@ fi
 
 if [ "$(uname)" = Darwin ]; then
   mkdir -m 700 "$session/commands"
+  # Commands use the operator's own Node.js. If there is none, or it lies in the home folder, where the sandbox
+  # lets no program read, they use the one from setup.
+  command_path="$PATH"; command_node=""
+  if [ -x "$own_node/bin/node" ]; then
+    command_node="$(real "$own_node")"
+    theirs="$(command -v node || true)"
+    [ -z "$theirs" ] || theirs="$(real "$theirs")"
+    case "$theirs" in
+      ""|/Users/*) command_path="$command_node/bin:$PATH" ;;
+      *) command_path="$PATH:$command_node/bin" ;;
+    esac
+  fi
   # A clean environment: no tokens. exec below keeps this process ID, so the helper sees the agent as its
   # parent and ends with it.
-  env -i PATH="$PATH" HOME="$HOME" LANG="${LANG:-en_US.UTF-8}" "$node" --permission --allow-child-process \
+  env -i PATH="$command_path" HOME="$HOME" LANG="${LANG:-en_US.UTF-8}" "$node" --permission --allow-child-process \
     "--allow-fs-read=$install" "--allow-fs-read=$session/commands" "--allow-fs-write=$session/commands" \
-    "$install/bin/tantular-runner.mjs" "$folder" "$session/commands" </dev/null >/dev/null 2>&1 &
+    "$install/bin/tantular-runner.mjs" "$folder" "$session/commands" "$command_node" </dev/null >/dev/null 2>&1 &
 fi
 
 exec "$node" --permission \

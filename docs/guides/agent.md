@@ -57,8 +57,8 @@ Approvals are remembered in the newest session folder and carried to the next se
 
 `tantular setup` gets Node.js and a local model ready. If your Node.js is not a version that Tantular Coder is verified
 with, it offers to download that version from nodejs.org, checks it against the published SHA-256 list and keeps it in
-`~/.tantular-coder/node`, for Tantular Coder only; your own Node.js stays as it is, and approved commands such as your tests
-keep using it. Then it checks [Ollama](https://ollama.com/download) (which you install
+`~/.tantular-coder/node`, for Tantular Coder only. Your own Node.js stays as it is, and approved commands such as your tests keep using it, unless
+you have none or it lies in your home folder: then they use the one from setup. Then it checks [Ollama](https://ollama.com/download) (which you install
 yourself) and the memory of your computer, suggests a model, asks before it downloads it, tries it once and
 remembers it as the default. Tantular is Qwen 3.5 with its own instructions, not a newly trained model. The model runs on
 your computer, so your code stays there. A small local model makes more mistakes than a large one: see
@@ -91,7 +91,8 @@ Commands run in the macOS sandbox. They cannot:
 - read other folders in `/Users` or `/Volumes`, or anything on the list of secret files that the agent itself
   may not read (`.env`, keys, `secrets/`, `.git` and more), so commands that need Git fail. Other files your
   `.gitignore` excludes can be read, because tests need `node_modules` and the like. Programs installed inside
-  your home folder (for example with nvm or pyenv) do not run.
+  your home folder (for example with nvm or pyenv) do not run; instead of such a Node.js, commands use the one from
+  `tantular setup`.
 
 Your environment variables are not passed on. The output goes to the model, so with a remote model it leaves
 your computer; known secret formats are removed first.
