@@ -691,10 +691,19 @@ test('agent: work that stopped halfway goes on with a fresh context, at most twi
   const done = setup({ check: true, scripts: [[call('edit_file', FIX), say('Done.')], [empty, empty], [empty, empty]] });
   try {
     const r = await done.session.run('fix add');
-    assert.deepEqual([r.status, done.passes], ['completed', ['check', 'continue']]);
+    assert.deepEqual([r.status, r.reopened, done.passes], ['completed', false, ['check', 'continue']]);
     assert.match(r.answer, /^Done\.\n\nSecond look: not finished/);
   } finally {
     done.cleanup();
+  }
+  // A second look that changes a file and then stops: the earlier "done" no longer describes the files.
+  const spoiled = setup({ check: true, scripts: [[call('edit_file', FIX), say('Done.')], [call('edit_file', { path: 'src/math.js', find: 'a + b', replace: 'a * b' }), empty, empty], [empty, empty]] });
+  try {
+    const r = await spoiled.session.run('fix add');
+    assert.deepEqual([r.status, r.reason, r.reopened, r.files, spoiled.passes], ['failed', 'empty_response', true, ['src/math.js'], ['check', 'continue']]);
+    assert.match(spoiled.session.history.at(-1).answer, /^\(stopped: failed/);
+  } finally {
+    spoiled.cleanup();
   }
   const stop = new AbortController();
   const c = setup({ check: true, approve: () => { stop.abort(new Error('interrupted')); return { approve: true, source: 'operator' }; }, scripts: [[call('edit_file', FIX), say('Done.')]] });

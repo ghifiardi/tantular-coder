@@ -70,7 +70,8 @@ When the model says it is done and code has changed, the agent looks at the work
 The second look starts with a fresh context: it gets your goal, the changes and the files, but not the reasoning or the
 summary of the first attempt. It goes through the rules in the goal and in the comments, looks for forgotten places,
 makes sure that nothing the code did before got lost, tries unusual input and repairs what is wrong. Problems in files
-that your goal does not let it change are named in the answer. If it changed code, that is checked once more. A task that stopped
+that your goal does not let it change are named in the answer. If it changes files and then stops before it is
+finished, the task counts as stopped, not as done. If it changed code, that is checked once more. A task that stopped
 halfway, for example because it used all its steps, goes on in the same way.
 
 There are at most two such passes. Each has the limits of a task of its own, and you approve its edits and commands as
