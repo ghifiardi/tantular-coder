@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, chmodSync, symlinkSync, writeFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -385,6 +385,48 @@ test('agent on the Vertex provider: parallel calls with one declined edit replay
     delete process.env[env];
     await srv.close();
     s.cleanup();
+  }
+});
+
+test('the whole agent, started as a user starts it and confined by Node.js, changes files, runs a command and undoes', async () => {
+  const w = makeWorkspace({ 'math.js': 'export const add = (a, b) => a - b;\n', 'old.txt': 'old\n', 'dir/move.txt': 'move\n', 'TANTULAR.md': 'Be brief.\n' });
+  const mac = process.platform === 'darwin';
+  const turns = [
+    ['edit_file', { path: 'math.js', find: 'a - b', replace: 'a + b' }],
+    ['create_file', { path: 'new/deep.txt', content: 'new\n' }],
+    ['move_file', { from: 'dir/move.txt', to: 'dir/moved.txt' }],
+    ['delete_file', { path: 'old.txt' }],
+    ...(mac ? [['run_command', { command: 'cat math.js; echo $((6 * 7))' }]] : []),
+    'All done.',
+    'No mistakes found.',
+  ];
+  const srv = await startServer((q, res) => {
+    const turn = turns.shift() ?? 'Nothing more.';
+    const message = typeof turn === 'string' ? { role: 'assistant', content: turn } : { role: 'assistant', content: '', tool_calls: [{ id: `c${turns.length}`, type: 'function', function: { name: turn[0], arguments: JSON.stringify(turn[1]) } }] };
+    sendJson(res, { choices: [{ message, finish_reason: typeof turn === 'string' ? 'stop' : 'tool_calls' }] });
+  });
+  const home = tempDir('tc-agent-home-');
+  mkdirSync(path.join(home, '.tantular-coder'));
+  writeFileSync(path.join(home, '.tantular-coder', 'hosted.conf'), `openai-compatible\n${srv.url}/v1\nm\n\n`);
+  try {
+    const p = spawn('/bin/bash', [path.join(ROOT, 'bin', 'tantular'), w.root, '--hosted'], { env: { ...process.env, HOME: home, TANTULAR_NODE: process.execPath, NODE_OPTIONS: '' } });
+    let out = '';
+    for (const o of [p.stdout, p.stderr]) o.on('data', (d) => (out += d));
+    // Send the code to this server, use the notes, the task, four changes, a command on a Mac, undo twice, leave.
+    p.stdin.end(['y', 'y', 'tidy up', 'y', 'y', 'y', 'y', ...(mac ? ['y'] : []), '/undo', '/undo', '/quit', ''].join('\n'));
+    const code = await new Promise((resolve) => p.on('close', resolve));
+    const read = (f) => (existsSync(path.join(w.root, f)) ? readFileSync(path.join(w.root, f), 'utf8') : null);
+    assert.equal(code, 0, out);
+    assert.match(out, /All done\.[^]*Second look: No mistakes found\./, out);
+    assert.deepEqual([read('math.js'), read('new/deep.txt')], ['export const add = (a, b) => a + b;\n', 'new\n'], out);
+    assert.deepEqual([read('old.txt'), read('dir/move.txt'), read('dir/moved.txt')], ['old\n', 'move\n', null], `undone: ${out}`);
+    assert.deepEqual(readdirSync(w.root).filter((f) => f.startsWith('.tantular')), [], 'no temporary files left');
+    const sent = srv.requests.map((r) => JSON.stringify(r.body));
+    assert.ok(!sent.some((b) => /ERR_ACCESS_DENIED|is disabled when Permission Model/.test(b)), sent.at(-1));
+    if (mac) assert.match(sent.at(-2), /a \+ b[^]*42/);
+  } finally {
+    await srv.close();
+    w.cleanup();
   }
 });
 

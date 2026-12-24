@@ -125,7 +125,7 @@ export function parseCli(argv) {
   };
 }
 
-export const HELP = `Tantular Coder (0.3.0-alpha.1) — read-only, security-first coding assistant
+export const HELP = `Tantular Coder (0.3.0-alpha.2) — read-only, security-first coding assistant
 
 Usage: tantular-coder <command> [options]
 

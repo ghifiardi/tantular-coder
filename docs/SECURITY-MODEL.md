@@ -128,7 +128,8 @@ reported as unable to produce a compliant invocation on Node 22.17.
 CVE-2026-58043, CVE-2026-21715 and CVE-2026-106073. Measured on Linux: 22.24.0 reads the permission flags in the same
 way; none of 310 grant orders exposed `/` (22.17.0: 288); in 150 random grant sets no path outside the grants was
 reported as granted (22.17.0: 27 sets). On 22.24.0, resolving a path needs a read grant. Some launches with a missing or
-wrong grant are therefore refused under another rule ID than on 22.17.0; they are refused on both. Neither version stops
+wrong grant are therefore refused under another rule ID than on 22.17.0; they are refused on both. 22.24.0 also refuses
+`fsync`, so the agent opens files that it writes with `O_SYNC`. Neither version stops
 reads through a symbolic link inside a granted directory; the workspace layer refuses such links itself. If `HOME` is a
 symbolic link, the `tantular-coder` commands cannot recognise the real home directory on 22.24.0 unless it is granted;
 `bin/tantular` passes the resolved path.
