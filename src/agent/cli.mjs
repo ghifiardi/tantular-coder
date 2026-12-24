@@ -37,7 +37,8 @@ Usage: tantular [folder] [options]          (folder defaults to the current dire
   --helium                 Use Gemini Helium on Vertex AI (remote, billed); asks before sending code
   --vertex-project <id>    Google Cloud project for --helium (or set TANTULAR_VERTEX_PROJECT)
   --goal, -g <text>        Do one task, then exit
-  --eval                   Score the chosen model on the built-in coding tasks (macOS)
+  --eval                   Score the chosen model on 12 small coding tasks (macOS)
+  --eval-hard              The same with 12 hard tasks, in JavaScript and Python
   --context-tokens <n>     Context window to use (default 32768, Helium 131072)
   --reasoning auto|on|off
 
@@ -151,7 +152,7 @@ export async function agentMain(argv, io) {
         workspace: { type: 'string' }, 'evidence-dir': { type: 'string' }, provider: { type: 'string' }, profile: { type: 'string' },
         'vertex-project': { type: 'string' }, 'vertex-location': { type: 'string' }, 'access-token-env': { type: 'string' },
         'base-url': { type: 'string' }, model: { type: 'string' }, 'api-key-env': { type: 'string' },
-        'context-tokens': { type: 'string' }, reasoning: { type: 'string' }, goal: { type: 'string', short: 'g' }, eval: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
+        'context-tokens': { type: 'string' }, reasoning: { type: 'string' }, goal: { type: 'string', short: 'g' }, eval: { type: 'boolean' }, 'eval-hard': { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
       },
     });
     if (v.help) {
@@ -214,7 +215,7 @@ export async function agentMain(argv, io) {
     const client = new CommandClient(path.join(evidenceDir, 'commands'));
     const noCommands = await client.problem();
     if (noCommands) say(paint(color, '33', `  Commands are off: ${visible(noCommands)}. The agent can still edit.`));
-    if (v.eval) {
+    if (v.eval || v['eval-hard']) {
       if (noCommands) throw new TantularError('EVAL_UNAVAILABLE', 'the coding tasks are checked by running code, which needs the macOS sandbox');
       const a = await input.ask('The model will edit throwaway copies and run sandboxed commands without asking. Your own files are not involved. Start? [y/N] ');
       if (!/^y(es)?$/i.test(a?.trim() ?? '')) return 0;
@@ -223,7 +224,7 @@ export async function agentMain(argv, io) {
       input.onExtra = (l) => isQuit(l) && end();
       input.rl.on('SIGINT', end);
       process.on('SIGINT', end);
-      const r = await runEvals({ tasksDir: path.join(install, 'evals', 'tasks'), workDir: workspace.root, sessionDir: evidenceDir, client, say, signal: stop.signal, model: d.model, policy, policyHash, clock, consent, createProvider: make, contextTokens, reasoning: /** @type {any} */ (reasoning) });
+      const r = await runEvals({ tasksDir: path.join(install, 'evals', v['eval-hard'] ? 'hard' : 'tasks'), workDir: workspace.root, sessionDir: evidenceDir, client, say, signal: stop.signal, model: d.model, policy, policyHash, clock, consent, createProvider: make, contextTokens, reasoning: /** @type {any} */ (reasoning) });
       return r.passed === r.total ? 0 : 1;
     }
     if (v.goal === undefined) say('  Type a task, or /help. Every edit is shown to you before it is written.');

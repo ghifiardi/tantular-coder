@@ -1,6 +1,6 @@
 // @ts-check
 /**
- * Scores a model on the coding tasks in evals/tasks. Each task runs on a throwaway copy made by
+ * Scores a model on the coding tasks in evals/tasks or, harder, evals/hard. Each task runs on a throwaway copy made by
  * bin/tantular; edits and sandboxed commands are approved automatically there, after the operator agreed.
  * A hidden check then decides pass or fail. It is placed in the sandbox's scratch directory only when the
  * model has finished, and the copies hold neither checks nor solutions.
@@ -13,11 +13,11 @@ import { Workspace } from '../workspace/containment.mjs';
 import { EvidenceLog } from '../audit/evidence.mjs';
 import { newRunId } from '../core/ids.mjs';
 
-/** @param {string} dir @returns {{ id: string, goal: string, tests: string }[]} */
+/** @param {string} dir @returns {{ id: string, goal: string, tests: string, needs: string|null }[]} */
 export function loadTasks(dir) {
   return readdirSync(dir).filter((id) => /^[a-z0-9-]+$/.test(id)).sort().map((id) => {
     const t = JSON.parse(readFileSync(path.join(dir, id, 'task.json'), 'utf8'));
-    return { id, goal: String(t.goal), tests: String(t.tests) };
+    return { id, goal: String(t.goal), tests: String(t.tests), needs: t.needs === 'python3' ? 'python3' : null };
   });
 }
 
@@ -45,7 +45,15 @@ export function placeCheck(tasksDir, id, dir, answer) {
  *   contextTokens: number, reasoning: 'auto'|'on'|'off' }} o
  */
 export async function runEvals(o) {
-  const tasks = loadTasks(o.tasksDir);
+  let tasks = loadTasks(o.tasksDir);
+  const python = tasks.filter((t) => t.needs);
+  if (python.length) {
+    const r = await o.client.wait(o.client.start('python3 -c "import sys; sys.exit(sys.version_info < (3, 9))"'), o.signal);
+    if (r.exit_code !== 0 && !o.signal.aborted) {
+      tasks = tasks.filter((t) => !t.needs);
+      o.say(`\nSkipped, because Python 3.9 or newer does not run in the sandbox: ${python.map((t) => t.id).join(', ')}`);
+    }
+  }
   const rows = [];
   o.say(`\n${tasks.length} coding tasks with ${o.model}\n`);
   for (const t of tasks) {
@@ -78,7 +86,7 @@ export async function runEvals(o) {
   }
   const passed = rows.filter((r) => r.pass).length;
   const total = rows.reduce((n, r) => n + r.seconds, 0);
-  const report = { schema: 'tantular-coder.eval/1', model: o.model, finished_at: o.clock.nowIso(), context_tokens: o.contextTokens, reasoning: o.reasoning, passed, total: tasks.length, ran: rows.length, seconds: Math.round(total), tasks: rows };
+  const report = { schema: 'tantular-coder.eval/1', set: path.basename(o.tasksDir), model: o.model, finished_at: o.clock.nowIso(), context_tokens: o.contextTokens, reasoning: o.reasoning, passed, total: tasks.length, ran: rows.length, seconds: Math.round(total), tasks: rows };
   const file = path.join(o.sessionDir, 'eval.json');
   writeFileSync(file, `${JSON.stringify(report, null, 2)}\n`, { mode: 0o600 });
   o.say(`\nScore: ${passed} of ${tasks.length}${rows.length < tasks.length ? ` (stopped after ${rows.length})` : ''}, ${Math.round(total)}s in total`);

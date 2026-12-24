@@ -1,0 +1,9 @@
+{
+  "goal": "Extend the spreadsheet in sheet/ so that it follows docs/formulas.md completely. Python 3.9 or newer, standard library only.",
+  "tests": "a small language: precedence, errors, cycles",
+  "needs": "python3",
+  "solution": {
+    "deleted": [],
+    "answer": "Done."
+  }
+}

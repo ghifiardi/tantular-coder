@@ -1,0 +1,8 @@
+{
+  "goal": "Write tests for join in blocks.js, in checks/blocks.mjs, with node:test and node:assert. They must notice any version of join that breaks one of the promises in its comment, and must accept every version that keeps them. Do not change blocks.js.",
+  "tests": "tests that catch eleven different mistakes",
+  "solution": {
+    "deleted": [],
+    "answer": "Done."
+  }
+}

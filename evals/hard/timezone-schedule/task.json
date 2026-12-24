@@ -1,0 +1,8 @@
+{
+  "goal": "Jadwal kelas mingguan bergeser satu jam di kota yang memakai daylight saving time. Perbaiki src/schedule.js supaya sesuai dengan komentarnya, untuk semua zona waktu. Jangan menambah dependensi, dan jangan mengubah file lain.",
+  "tests": "time zones and daylight saving (goal in Indonesian)",
+  "solution": {
+    "deleted": [],
+    "answer": "Done."
+  }
+}

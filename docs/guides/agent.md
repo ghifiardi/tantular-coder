@@ -91,9 +91,11 @@ thinks at length before answering, try `--reasoning off`.
 ```sh
 bin/tantular --eval              # local model
 bin/tantular --eval --hosted     # your own server
+bin/tantular --eval-hard --hosted
 ```
 
-This runs the 12 small JavaScript tasks in [`evals/`](../../evals/README.md) on throwaway copies, without
+This runs 12 small JavaScript tasks, or with `--eval-hard` 12 hard ones in JavaScript and Python, from
+[`evals/`](../../evals/README.md) on throwaway copies, without
 asking for each edit, and prints a score. It needs macOS, because a hidden check runs each result in the
 sandbox. One run is a rough indication: a difference of one or two tasks can be chance.
 

@@ -1,0 +1,8 @@
+{
+  "goal": "Rewrite src/cache.js so that it does everything docs/cache.md says. src/lookup.js must keep working without changes.",
+  "tests": "a precise specification with many cases",
+  "solution": {
+    "deleted": [],
+    "answer": "Done."
+  }
+}

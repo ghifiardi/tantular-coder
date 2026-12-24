@@ -56,6 +56,7 @@ folder="."
 helium=0
 hosted=0
 eval=0
+tasks=tasks
 project="${TANTULAR_VERTEX_PROJECT:-}"
 args=()
 while [ $# -gt 0 ]; do
@@ -64,6 +65,7 @@ while [ $# -gt 0 ]; do
     --helium) helium=1; shift ;;
     --hosted) hosted=1; shift ;;
     --eval) eval=1; args+=(--eval); shift ;;
+    --eval-hard) eval=1; tasks=hard; args+=(--eval-hard); shift ;;
     --setup-hosted) setup_hosted; exit 0 ;;
     --vertex-project) project="${2:?--vertex-project needs a value}"; shift 2 ;;
     --profile|--goal|-g|--context-tokens|--reasoning|--vertex-location) args+=("$1" "${2:?$1 needs a value}"); shift 2 ;;
@@ -100,7 +102,7 @@ if [ "$eval" = 1 ]; then
   # The tasks are done on copies, so the model never sees the solutions or the checks.
   mkdir -p "$HOME/.tantular-coder/eval-work"
   folder="$(mktemp -d "$HOME/.tantular-coder/eval-work/$(date +%Y%m%d-%H%M%S)-XXXXXX")"
-  for task in "$install"/evals/tasks/*/; do cp -R "${task}files" "$folder/$(basename "$task")"; done
+  for task in "$install/evals/$tasks"/*/; do cp -R "${task}files" "$folder/$(basename "$task")"; done
 fi
 sessions="$HOME/.tantular-coder/agent-sessions"
 mkdir -p "$sessions"

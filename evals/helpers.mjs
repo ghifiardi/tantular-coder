@@ -1,4 +1,5 @@
 // Shared by the checks. A check runs in the model's folder, next to a copy of the original files.
+import { spawnSync } from 'node:child_process';
 import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -23,4 +24,11 @@ export function changed() {
   const a = tree(path.join(HERE, 'orig'));
   const b = tree(WORK);
   return [...new Set([...a, ...b])].filter((f) => !a.includes(f) || !b.includes(f) || now(f) !== orig(f)).sort();
+}
+
+/** Run Python code in the model's folder. It gets `input` as JSON in sys.argv[1] and prints JSON. */
+export function py(code, input = null, timeout = 60_000) {
+  const r = spawnSync('python3', ['-c', code, JSON.stringify(input)], { cwd: WORK, encoding: 'utf8', timeout: Math.min(timeout, Number(process.env.EVAL_TIMEOUT_MS ?? timeout)), env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1', PYTHONPATH: WORK } });
+  if (r.status !== 0) throw new Error(r.error?.message ?? r.stderr.trim().split('\n').slice(-6).join('\n'));
+  return JSON.parse(r.stdout.trim().split('\n').at(-1));
 }
