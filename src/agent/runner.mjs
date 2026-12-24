@@ -20,7 +20,30 @@ export const COMMAND_TIMEOUT_MS = 300_000;
 const HEAD_BYTES = 4000;
 const TAIL_BYTES = 12_000;
 
-/** Later rules win. Paths arrive as parameters, never spliced into this text. */
+/**
+ * Files that no command may read, wherever they are: the sandbox's version of the secret denylist that the
+ * agent's own reads obey (src/security/redaction/path-denylist.mjs; a test keeps the two in step).
+ * Written in lower case; the sandbox has no case-insensitive matching, so each letter becomes [xX].
+ */
+const anyCase = (/** @type {string} */ s) => s.replace(/[a-z]/g, (c) => `[${c}${c.toUpperCase()}]`);
+export const SECRET_PATHS = [
+  // Directories, with everything in them. `.tantular-coder` is a parameter below: evals run inside one.
+  ...['git', 'hg', 'svn', 'ssh', 'gnupg', 'aws', 'azure', 'gcloud', 'kube', 'docker', 'secrets'].map((d) => `/\\.${d}(/|$)`),
+  '/secrets(/|$)',
+  // Files.
+  ...[
+    '\\.env[^/]*', '[^/]*\\.env',
+    '[^/]*\\.(pem|key|p12|pfx|jks|keystore|p8|ppk|asc|gpg|kdbx)', '[^/]*\\.(kubeconfig|keychain|keychain-db)',
+    '[^/]*\\.tfstate(\\.backup)?', '[^/]*\\.tfvars(\\.json)?',
+    'id_(rsa|dsa|ecdsa|ed25519)(_sk)?(\\.pub)?', 'service[-_]?account[^/]*\\.json',
+    '\\.npmrc', '\\.pypirc', '[._]netrc', '\\.git-credentials', '\\.htpasswd', 'credentials(\\.json)?', 'credentials\\.yml\\.enc',
+    'credentials\\.tfrc\\.json', 'application_default_credentials\\.json', 'known_hosts', 'authorized_keys', '\\.(bash|zsh)_history',
+    'settings\\.local\\.json', '\\.pgpass', 'pgpass\\.conf', '\\.my\\.cnf', '\\.s3cfg', '\\.boto', '\\.dockercfg', '\\.vault-token',
+    '\\.terraformrc', 'terraform\\.rc', 'wallet\\.dat', 'kubeconfig',
+  ].map((f) => `/${f}$`),
+].map(anyCase);
+
+/** Later rules win. Paths of this computer arrive as parameters, never spliced into this text. */
 export const SANDBOX_PROFILE = `(version 1)
 (deny default)
 (allow process-exec process-fork)
@@ -33,7 +56,7 @@ export const SANDBOX_PROFILE = `(version 1)
 (allow file-read* file-map-executable)
 (deny file-read-data (subpath "/Users") (subpath "/Volumes") (subpath "/private/tmp") (subpath "/private/var/folders") (subpath "/private/var/root") (subpath "/Library/Keychains"))
 (allow file-read-data (subpath (param "WS")))
-(deny file-read-data (regex #"/\\.env[^/]*$") (regex #"\\.(pem|key|p12|pfx|jks|keystore|kdbx|tfstate|tfvars)$") (regex #"/\\.(ssh|aws|gnupg|kube|docker)(/|$)") (regex #"/(\\.npmrc|\\.netrc|\\.pypirc|\\.git-credentials|credentials(\\.json)?|id_(rsa|dsa|ecdsa|ed25519))$"))
+(deny file-read-data (subpath (param "OWN")) ${SECRET_PATHS.map((r) => `(regex #"${r}")`).join(' ')})
 (deny file-read-data (subpath (param "SESSION")))
 (allow file-read-data file-write* (subpath (param "SCRATCH")))
 (allow file-write-data (literal "/dev/null") (literal "/dev/tty") (literal "/dev/dtracehelper"))
@@ -46,7 +69,7 @@ export const SANDBOX_PROFILE = `(version 1)
 /** @type {Wrap} */
 export const macSandbox = (p, script) => ({
   file: '/usr/bin/sandbox-exec',
-  args: ['-D', `WS=${p.workspace}`, '-D', `SESSION=${p.dir}`, '-D', `SCRATCH=${p.scratch}`, '-p', SANDBOX_PROFILE, '/bin/bash', '--noprofile', '--norc', '-c', script],
+  args: ['-D', `WS=${p.workspace}`, '-D', `OWN=${path.join(p.workspace, '.tantular-coder')}`, '-D', `SESSION=${p.dir}`, '-D', `SCRATCH=${p.scratch}`, '-p', SANDBOX_PROFILE, '/bin/bash', '--noprofile', '--norc', '-c', script],
 });
 
 /**
@@ -131,6 +154,18 @@ export async function sandboxProblem(places, wrap) {
   if (r.output.includes(`secret-${mark}`)) return 'the sandbox did not stop reading private files';
   if (existsSync(written) || r.output.includes('ws-written')) return 'the sandbox did not stop writing files';
   if (r.output.includes('net-open')) return 'the sandbox did not stop network access';
+
+  // The same rules on a small project that holds secrets, because the real one may have none to try.
+  const project = path.join(places.dir, `probe-project-${mark}`);
+  const files = ['open.txt', 'secrets/a.txt', '.Azure/a', '.git/config', '.pgpass', 'Service-Account.json', 'app.env', '.tantular-coder/a'];
+  for (const f of files) {
+    mkdirSync(path.dirname(path.join(project, f)), { recursive: true, mode: 0o700 });
+    writeFileSync(path.join(project, f), `${f}-${mark}\n`, { mode: 0o600 });
+  }
+  const s = await runCommand({ workspace: project, dir: path.join(places.dir, `probe-none-${mark}`), scratch: places.scratch }, `cat ${files.join(' ')}; true`, { wrap, timeoutMs: 15_000 });
+  const seen = files.filter((f) => s.output.includes(`${f}-${mark}`));
+  if (!seen.includes('open.txt')) return 'the sandbox did not allow reading the project';
+  if (seen.length > 1) return `the sandbox did not stop reading secret files (${seen.slice(1).join(', ')})`;
   return null;
 }
 

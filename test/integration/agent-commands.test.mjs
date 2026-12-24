@@ -6,9 +6,10 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { makeWorkspace, tempDir, CANARY } from '../helpers/fs.mjs';
-import { serveCommands, sandboxProblem, runCommand, macSandbox } from '../../src/agent/runner.mjs';
+import { deniedPathRule } from '../../src/security/redaction/path-denylist.mjs';
+import { serveCommands, sandboxProblem, runCommand, macSandbox, SANDBOX_PROFILE, SECRET_PATHS } from '../../src/agent/runner.mjs';
 import { CommandClient, resultForModel, runCommandTool } from '../../src/agent/commands.mjs';
-import { AgentSession } from '../../src/agent/session.mjs';
+import { AgentSession, AGENT_BUDGETS } from '../../src/agent/session.mjs';
 import { Workspace } from '../../src/workspace/containment.mjs';
 import { loadPolicy } from '../../src/security/policy/policy-engine.mjs';
 import { EvidenceLog, verifyEvidenceDir } from '../../src/audit/evidence.mjs';
@@ -188,7 +189,7 @@ test('commands: the startup check refuses a sandbox that does not hold, or does 
 });
 
 test('commands on macOS: the real sandbox starts and holds', { skip: process.platform === 'darwin' ? false : 'the sandbox exists only on macOS' }, async () => {
-  const w = places({ 'a.txt': 'hello\n', '.env': 'KEY=hidden-value\n', 't.test.js': "require('node:test')('ok', () => { require('node:fs').mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'x-')); });\n" });
+  const w = places({ 'a.txt': 'hello\n', '.env': 'KEY=hidden-value\n', 'secrets/db.txt': 'hidden-value\n', '.azure/token': 'hidden-value\n', '.pgpass': 'hidden-value\n', 'conf/Service-Account.json': 'hidden-value\n', 'src/secrets.js': 'ordinary\n', 't.test.js': "require('node:test')('ok', () => { require('node:fs').mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'x-')); });\n" });
   const elsewhere = path.join(tempDir('tc-else-'), 'private.txt');
   writeFileSync(elsewhere, 'other-project');
   try {
@@ -202,12 +203,49 @@ test('commands on macOS: the real sandbox starts and holds', { skip: process.pla
       assert.match((await run(`${node} -e "require('node:net').connect(9, '127.0.0.1').on('error', (e) => console.log(e.code))"`)).output, /EPERM/);
     }
     assert.equal((await run('cat a.txt | tr a-z A-Z')).output, 'HELLO\n');
-    const bad = await run(`cat .env; cat '${elsewhere}'; ls '${os.homedir()}'; echo x > new.txt; echo x >> a.txt; rm -f a.txt; mkdir -p .git/hooks; open -a Calculator; osascript -e 'tell application "Finder" to activate'; echo end`);
-    assert.ok(!/hidden-value|other-project/.test(bad.output), bad.output);
+    assert.equal((await run('cat src/secrets.js')).output, 'ordinary\n', 'a source file with a similar name');
+    const bad = await run(`cat .env secrets/db.txt .azure/token .pgpass conf/Service-Account.json SECRETS/DB.TXT; ls secrets; ln secrets/db.txt "$TMPDIR/hard"; ln -s "$PWD/secrets/db.txt" "$TMPDIR/soft"; cat "$TMPDIR/hard" "$TMPDIR/soft"; cp -c .pgpass "$TMPDIR/clone"; cat "$TMPDIR/clone"; cat '${elsewhere}'; ls '${os.homedir()}'; echo x > new.txt; echo x >> a.txt; rm -f a.txt; mkdir -p .git/hooks; open -a Calculator; osascript -e 'tell application "Finder" to activate'; echo end`);
+    assert.ok(!/hidden-value|other-project|^db\.txt$/m.test(bad.output), bad.output);
     assert.match(bad.output, /^end$/m); // not necessarily last: errors arrive on another pipe
     assert.equal(readFileSync(path.join(w.root, 'a.txt'), 'utf8'), 'hello\n');
     for (const f of ['new.txt', '.git']) assert.equal(existsSync(path.join(w.root, f)), false, f);
   } finally {
     w.cleanup();
   }
+});
+
+test('commands: the time limit of a task also ends a wait for a command approval and a running test', async () => {
+  const budgets = { ...AGENT_BUDGETS, timeout_seconds: 1 };
+  let released = false;
+  await withSession([call('run_command', { command: 'echo no' }), say('never sent')], (_, signal) => new Promise((resolve) => signal.addEventListener('abort', () => { released = true; resolve({ approve: false, reason: 'no answer' }); }, { once: true })), async (s) => {
+    assert.equal((await s.session.run('go')).status, 'timeout');
+    assert.equal(released, true);
+  }, { budgets });
+  const t = Date.now();
+  await withSession([call('edit_file', { path: 'v.txt', find: '1', replace: '2' }), say('Done.')], () => ({ approve: true }), async (s) => {
+    const r = await s.session.run('go');
+    assert.equal(r.status, 'timeout', r.reason);
+    assert.ok(Date.now() - t < 15_000, 'did not wait for the test to end');
+  }, { budgets, project: () => ({ notes: null, tests: 'sleep 30' }) }, { 'v.txt': '1\n' });
+});
+
+test('commands: the sandbox hides every path on the secret denylist, in any case, and no ordinary source file', () => {
+  // The lists of the denylist are private to it, so they are read from its source.
+  const source = readFileSync(new URL('../../src/security/redaction/path-denylist.mjs', import.meta.url), 'utf8');
+  const set = (name) => [...new RegExp(`${name} = new Set\\(\\[([\\s\\S]*?)\\]\\)`).exec(source)[1].replace(/\/\/.*/g, '').matchAll(/'([^']+)'/g)].map((m) => m[1]);
+  const samples = {
+    'env-file': ['.env', '.env.local', 'prod.env'], 'key-material': ['pem', 'key', 'p12', 'pfx', 'jks', 'keystore', 'p8', 'ppk', 'asc', 'gpg', 'kdbx'].map((e) => `a.${e}`),
+    'ssh-key': ['id_ed25519_sk.pub', 'id_rsa.pub'], 'service-account': ['service_account-prod.json', 'serviceaccount.json'], kubeconfig: ['dev.kubeconfig'],
+    keychain: ['a.keychain', 'a.keychain-db'], 'terraform-state': ['a.tfstate', 'a.tfstate.backup'], tfvars: ['a.tfvars', 'a.tfvars.json'],
+  };
+  assert.deepEqual([...source.matchAll(/id: '([^']+)'/g)].map((m) => m[1]).filter((id, i, a) => a.indexOf(id) === i).sort(), Object.keys(samples).sort(), 'a new pattern needs a sandbox rule and a sample');
+  const dirs = set('DENIED_SEGMENTS').filter((d) => d !== '.tantular-coder'); // a parameter of the profile
+  assert.ok(dirs.length > 10 && set('DENIED_NAMES').length > 30);
+  const hidden = (p) => SECRET_PATHS.some((r) => new RegExp(r).test(`/w/${p}`));
+  for (const p of [...dirs, ...dirs.map((d) => `a/${d}/b/c.txt`), ...set('DENIED_NAMES'), ...Object.values(samples).flat()]) {
+    assert.ok(deniedPathRule(p), p);
+    for (const q of [p, p.toUpperCase(), `x/${p}`]) assert.ok(hidden(q), `the sandbox allows ${q}`);
+  }
+  for (const p of ['src/secrets.js', 'secrets-manager/a.js', 'credentials.ts', '.gitignore', '.github/workflows/ci.yml', 'environment.ts', 'src/key.ts', 'docker/Dockerfile', 'package.json', 'settings.json', 'node_modules/a/index.js']) assert.ok(!hidden(p), p);
+  assert.ok(SANDBOX_PROFILE.includes('(regex #"/[sS][eE][cC][rR][eE][tT][sS](/|$)")') && !SANDBOX_PROFILE.includes('undefined'));
 });

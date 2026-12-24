@@ -355,7 +355,7 @@ export async function agentMain(argv, io) {
       try {
         const r = await session.run(goal, running.signal);
         if (r.status === 'completed') say(`\n${visible(r.answer)}`);
-        else say(`\n${paint(color, '33', `Stopped: ${r.status} (${visible(r.reason)})`)}${r.status === 'budget_exhausted' ? '\nType "continue" to go on.' : r.reason === 'repeated_tool_calls' ? '\nThe model kept repeating itself. Try naming the file and function to change.' : ''}`);
+        else say(`\n${paint(color, '33', `Stopped: ${r.status} (${visible(r.reason)})`)}${r.status === 'timeout' ? '\nA task has 30 minutes, including the time you take to answer. What you had not answered was not applied. Type "continue" to go on.' : r.status === 'budget_exhausted' ? '\nType "continue" to go on.' : r.reason === 'repeated_tool_calls' ? '\nThe model kept repeating itself. Try naming the file and function to change.' : ''}`);
         if (r.files.length) say(paint(color, '2', `\nChanged: ${r.files.map(visible).join(', ')}   (/undo to revert the last change)`));
         if (r.tests?.after === 'fail') say(paint(color, '33', r.tests.before === 'fail' ? 'The tests failed before this change too, so the agent was not asked to repair them. To work on them, type: fix the failing tests' : 'The tests still fail. Tell the agent what to do, or use /undo.'));
         return r.status === 'completed' ? 0 : 1;

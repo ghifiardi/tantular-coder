@@ -63,7 +63,9 @@ Commands run in the macOS sandbox. They cannot:
 - use the network, including servers on this computer, so tests that open a local server fail;
 - change your files: writing works only in `$TMPDIR`. Builds, formatters and installs therefore fail here;
   run them yourself;
-- read other folders in `/Users` or `/Volumes`, or secret files such as `.env`. Programs installed inside
+- read other folders in `/Users` or `/Volumes`, or anything on the list of secret files that the agent itself
+  may not read (`.env`, keys, `secrets/`, `.git` and more), so commands that need Git fail. Other files your
+  `.gitignore` excludes can be read, because tests need `node_modules` and the like. Programs installed inside
   your home folder (for example with nvm or pyenv) do not run.
 
 Your environment variables are not passed on. The output goes to the model, so with a remote model it leaves

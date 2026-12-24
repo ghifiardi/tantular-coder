@@ -22,6 +22,8 @@ setup_hosted() {
   read -r -p "Server address (e.g. https://gpu.example.com/v1 or http://127.0.0.1:11435): " url
   url="${url%/}"
   case "$url" in http://*|https://*) ;; *) echo "error: the address must start with https:// or http://" >&2; exit 2 ;; esac
+  # Before a key is asked for or anything is sent: the same rule the agent applies later.
+  "$node" --input-type=module -e 'const { pathToFileURL } = await import("node:url"); const m = await import(pathToFileURL(process.argv[1]).href); try { m.checkHostedAddress(process.argv[2]); } catch (e) { console.error(`error: ${e.message}`); process.exit(1); }' "$install/src/agent/hosted.mjs" "$url" || exit 2
   read -r -p "Does it need an API key? [y/N] " n
   case "$n" in [yY]*)
     command -v security >/dev/null || { echo "error: saving a key needs the macOS keychain" >&2; exit 2; }

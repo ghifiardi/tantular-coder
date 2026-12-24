@@ -288,7 +288,8 @@ Residual risks:
 - The approval prompt and the helper trust the agent process. Files in the session's private commands
   directory are the only channel; another process of the same user could write there.
 - The sandbox still allows reading system files and programs outside `/Users`, `/Volumes` and temporary
-  directories, and its own secret-file patterns are heuristic.
+  directories. In the workspace it hides the paths of the secret denylist (a test keeps both in step), but not
+  other git-ignored files: a secret under an ordinary name can reach an approved command, and its output.
 - An approved test command keeps running after the test files change, so a later edit decides what it executes,
   within the sandbox.
 - `sandbox-exec` is deprecated by Apple. Command output reaches the model after heuristic redaction only.

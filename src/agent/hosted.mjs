@@ -10,12 +10,17 @@ import { OpenAICompatibleProvider } from '../providers/openai-compatible.mjs';
 import { EgressGuard, classifyEndpoint } from '../security/egress.mjs';
 import { TantularError } from '../core/errors.mjs';
 
+/** Refuse an address that would carry code or a key unencrypted over the internet. Setup asks this before it sends anything. @param {string} address */
+export function checkHostedAddress(address) {
+  const ep = classifyEndpoint(address);
+  if (ep.url.protocol !== 'https:' && ep.scope === 'remote') throw new TantularError('HOSTED_INSECURE', 'this address would send your code and key unencrypted over the internet: use https, or an SSH tunnel to a 127.0.0.1 address');
+}
+
 /**
  * @param {{ kind: 'ollama'|'openai-compatible', baseUrl: string, model: string, apiKeyEnv?: string, reasoning: string, maxResponseBytes: number }} o
  */
 export function createHostedProvider(o) {
-  const ep = classifyEndpoint(o.baseUrl);
-  if (ep.url.protocol !== 'https:' && ep.scope === 'remote') throw new TantularError('HOSTED_INSECURE', 'this address would send your code unencrypted over the internet: use https, or an SSH tunnel to a 127.0.0.1 address');
+  checkHostedAddress(o.baseUrl);
   if (o.apiKeyEnv && !process.env[o.apiKeyEnv]) throw new TantularError('CREDENTIALS_MISSING', `environment variable ${o.apiKeyEnv} is empty`);
   if (o.kind === 'ollama' && o.apiKeyEnv) throw new TantularError('HOSTED_KEY_UNSUPPORTED', 'an API key is only supported with an OpenAI-compatible address');
   const profile = {

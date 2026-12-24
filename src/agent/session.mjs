@@ -145,15 +145,14 @@ export class AgentSession {
     let before = null;
     /** @type {'pass'|'fail'|null} */
     let after = null;
-    const testNow = async (/** @type {'before'|'after'} */ when, /** @type {number} */ step) => {
-      const r = await this.runTests(/** @type {string} */ (tests), abort);
+    const testNow = async (/** @type {'before'|'after'} */ when, /** @type {number} */ step, /** @type {AbortSignal} */ stop) => {
+      const r = await this.runTests(/** @type {string} */ (tests), stop);
       const { text, redactions } = resultForModel({ ...r, output: r.output.slice(-6000) });
       evidence.record('tests.finished', { step, phase: when, exit_code: r.exit_code, timed_out: r.timed_out, timings: { totalMs: r.ms }, result_sha256: sha256(text), redactions });
       this.o.onTests?.(when, r);
       return text;
     };
     const from = this.changes.length;
-    const abort = signal ?? new AbortController().signal;
     const result = await runTask({
       mode: 'agent', goal, workspace: this.o.workspace, provider,
       profile: { ...profile, defaults: { ...profile.defaults, contextTokens: this.o.contextTokens, maxOutputTokens: AGENT_MAX_OUTPUT_TOKENS } },
@@ -173,6 +172,7 @@ export class AgentSession {
           return n;
         },
         beforeToolCall: async (call, toolCtx, step) => {
+          const stop = toolCtx.budget.signal; // the operator's Ctrl-C and the task's time limit: waiting for an answer counts
           this.o.onTool?.(call.name, call.arguments);
           if (!EDIT_TOOL_NAMES.has(call.name)) {
             const key = `${call.name} ${canonicalJson(call.arguments)}`;
@@ -180,7 +180,7 @@ export class AgentSession {
               seen.add(key);
               repeats = 0;
               if (call.name !== 'run_command') return null;
-              const d = await /** @type {NonNullable<typeof this.o.approveCommand>} */ (this.o.approveCommand)(call.arguments.command, abort);
+              const d = await /** @type {NonNullable<typeof this.o.approveCommand>} */ (this.o.approveCommand)(call.arguments.command, stop);
               if (!d.approve) return { rule: 'operator-declined', message: `NOT RUN: the operator declined this command.${d.reason ? ` Reason: ${d.reason}` : ''}` };
               commandApprovals.add(call.arguments.command);
               evidence.record('command.approved', { step, call_id: call.id, tool: call.name, reason: d.source === 'auto' ? 'auto' : 'operator' });
@@ -201,11 +201,11 @@ export class AgentSession {
           }
           if (tests && before === null && isCode(c) && !this.changes.slice(from).some(isCode)) {
             // Know whether the tests passed before the first change, so that old failures are not blamed on it.
-            if (this.tests === null) await testNow('before', step);
+            if (this.tests === null) await testNow('before', step, stop);
             before = this.tests;
-            if (abort.aborted) return null;
+            if (stop.aborted) return null;
           }
-          const d = await this.o.approve(c, abort);
+          const d = await this.o.approve(c, stop);
           if (!d.approve) return { rule: 'operator-declined', message: `NOT APPLIED: the operator declined this change to ${c.rel}.${d.reason ? ` Reason: ${d.reason}` : ''}` };
           approvals.add(c.key);
           seen.clear(); // files are about to change
@@ -220,14 +220,14 @@ export class AgentSession {
           this.o.onResult?.(describeResult(r), r);
           return text;
         },
-        onAnswer: async (step) => {
+        onAnswer: async (step, stop) => {
           const code = this.changes.slice(tested).some(isCode);
           if (!tests || !code) return null;
           tested = this.changes.length;
-          const output = await testNow('after', step);
+          const output = await testNow('after', step, stop);
           after = this.tests;
           // Tests that failed before are the operator's to judge: sent back, they push the model to undo good work.
-          if (after !== 'fail' || before === 'fail' || abort.aborted) return null;
+          if (after !== 'fail' || before === 'fail' || stop.aborted) return null;
           rounds += 1;
           if (rounds > MAX_TEST_ROUNDS) return null;
           return `${before === 'pass' ? "The project's tests passed before your change and fail now." : "The project's tests fail now. It is not known whether they passed before your change."} Find the cause and fix it. If the test itself is wrong because the goal changed the behaviour, say so and update it.\n${output}`;

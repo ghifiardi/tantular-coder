@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, statSync, chmodSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, statSync, chmodSync, symlinkSync, writeFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
@@ -473,4 +473,42 @@ test('agent: project notes count only once approved, approvals belong to one pro
   } finally {
     s.cleanup();
   }
+});
+
+test('agent: the time limit of a task also ends a wait for the operator, and what was not answered is not applied', async () => {
+  // Answers like the terminal prompt does: never, unless the signal it was given fires.
+  const unanswered = (_, { signal }) => new Promise((resolve) => signal.addEventListener('abort', () => resolve({ approve: false, reason: 'no answer' }), { once: true }));
+  const open = setInterval(() => {}, 1000); // in a session, the terminal keeps the process running
+  const s = setup({ scripts: [[call('edit_file', FIX), say('never sent')]], approve: unanswered, budgets: { ...AGENT_BUDGETS, timeout_seconds: 1 } });
+  try {
+    const r = await s.session.run('fix it');
+    assert.equal(r.status, 'timeout', r.reason);
+    assert.equal(s.read('src/math.js'), FILES['src/math.js']);
+    assert.equal(s.providers[0].requests.length, 1);
+  } finally {
+    clearInterval(open);
+    s.cleanup();
+  }
+});
+
+test('launcher: setup refuses an unencrypted internet address before it asks for a key or sends anything', () => {
+  const home = tempDir('tc-agent-home-');
+  const bin = path.join(home, 'bin');
+  mkdirSync(bin);
+  for (const f of ['curl', 'security']) {
+    writeFileSync(path.join(bin, f), `#!/bin/bash\necho "${f} $*" >> "$HOME/calls"\nexit 1\n`);
+    chmodSync(path.join(bin, f), 0o755);
+  }
+  const setupWith = (address) => {
+    rmSync(path.join(home, 'calls'), { force: true });
+    const env = { ...process.env, HOME: home, USER: 'u', PATH: `${bin}:${process.env.PATH}`, TANTULAR_NODE: process.execPath, NODE_OPTIONS: '' };
+    const r = spawnSync('/bin/bash', [path.join(ROOT, 'bin', 'tantular'), '--setup-hosted'], { env, encoding: 'utf8', input: `${address}\nn\n` });
+    return { ...r, calls: existsSync(path.join(home, 'calls')) ? readFileSync(path.join(home, 'calls'), 'utf8') : '' };
+  };
+  for (const a of ['http://gpu.example.com/v1', 'http://203.0.113.7:8000', 'http://127.0.0.1.example.com', 'http://user:pw@gpu.example.com']) {
+    const r = setupWith(a);
+    assert.deepEqual([r.status, r.calls, r.stdout.includes('API key')], [2, '', false], a);
+    assert.match(r.stderr, /unencrypted|credentials/, a);
+  }
+  for (const a of ['http://127.0.0.1:11435', 'https://gpu.example.com/v1']) assert.match(setupWith(a).calls, /^curl /, a);
 });
