@@ -1,8 +1,8 @@
 # Coding agent (`bin/tantular`)
 
-**Status:** experimental. Used on small real tasks with a local model and with the owner's own server. The
-automated tests use scripted models only, and Helium has not been tried live with the agent. Measure a model
-with the [coding tasks](#measuring-a-model) before you rely on it.
+**Status:** experimental. Used on real projects by its author, with a local model, a server of his own and Gemini
+Helium. The automated tests use scripted models only. Measure a model with the [coding tasks](#measuring-a-model) before
+you rely on it.
 
 An interactive session that reads a repository and edits it with your approval. The `tantular-coder`
 commands (`analyze`, `plan`, `propose`) are unchanged and stay read-only.
@@ -10,7 +10,8 @@ commands (`analyze`, `plan`, `propose`) are unchanged and stay read-only.
 ## Use
 
 ```sh
-bin/tantular <folder>                                  # local model, profile tantular-latest
+bin/tantular setup                                     # first time: get a model that runs on this computer
+bin/tantular <folder>                                  # the model from setup (else profile tantular-latest)
 bin/tantular <folder> --profile tantular-cyber         # another local profile
 bin/tantular --setup-hosted                            # save your own server's address, model, key
 bin/tantular <folder> --hosted                         # use the model on that server
@@ -18,8 +19,8 @@ bin/tantular <folder> --helium --vertex-project <id>   # Gemini Helium: remote a
 bin/tantular <folder> -g "Fix the failing date parser" # one task, then exit
 ```
 
-Requires Node v22.17.0 exactly (the version the permission validator supports; set `TANTULAR_NODE` to
-choose a binary), and Ollama for local models. To call it from anywhere, link it into a directory on
+Requires Node v22.24.0 (or v22.17.0, which misses later security fixes): the permission validator is tested on exactly
+these versions. `tantular setup` can get it for you, or set `TANTULAR_NODE` to choose a binary. Local models need Ollama. To call it from anywhere, link it into a directory on
 your `PATH`, for example `ln -s "$PWD/bin/tantular" /usr/local/bin/tantular`.
 
 The agent can edit, create, move and delete files. Each change is shown as a diff: answer `y`, `n`, or type what to do instead. `/undo` reverts the last
@@ -52,6 +53,30 @@ tests now and `/test off` stops the automatic runs. The sandbox limits below app
 
 Approvals are remembered in the newest session folder and carried to the next session.
 
+## Setup
+
+`tantular setup` gets Node.js and a local model ready. If your Node.js is not a version that Tantular Coder is verified
+with, it offers to download that version from nodejs.org, checks it against the published SHA-256 list and keeps it in
+`~/.tantular-coder/node`, for Tantular Coder only. Your own Node.js stays as it is, and approved commands such as your tests keep using it, unless
+you have none or it lies in your home folder: then they use the one from setup. Then it checks [Ollama](https://ollama.com/download) (which you install
+yourself) and the memory of your computer, suggests a model, asks before it downloads it, tries it once and
+remembers it as the default. Tantular is Qwen 3.5 with its own instructions, not a newly trained model. The model runs on
+your computer, so your code stays there. A small local model makes more mistakes than a large one: see
+[Measuring a model](#measuring-a-model). For a folder that is called `setup`, type `tantular ./setup`.
+
+## A second look
+
+When the model says it is done and code has changed, the agent looks at the work again before you get the answer.
+The second look starts with a fresh context: it gets your goal, the changes and the files, but not the reasoning or the
+summary of the first attempt. It goes through the rules in the goal and in the comments, looks for forgotten places,
+makes sure that nothing the code did before got lost, tries unusual input and repairs what is wrong. Problems in files
+that your goal does not let it change are named in the answer. If it changed code, that is checked once more. A task that stopped
+halfway, for example because it used all its steps, goes on in the same way.
+
+There are at most two such passes. Each has the limits of a task of its own, and you approve its edits and commands as
+usual. It costs time and model use: `/check off` turns it off for the session, `--no-check` from the start. It finds
+some mistakes, not all; it is the same model.
+
 ## Running commands (macOS)
 
 The agent can ask to run a command, usually your tests, read the result and fix what fails. You see each
@@ -66,7 +91,8 @@ Commands run in the macOS sandbox. They cannot:
 - read other folders in `/Users` or `/Volumes`, or anything on the list of secret files that the agent itself
   may not read (`.env`, keys, `secrets/`, `.git` and more), so commands that need Git fail. Other files your
   `.gitignore` excludes can be read, because tests need `node_modules` and the like. Programs installed inside
-  your home folder (for example with nvm or pyenv) do not run.
+  your home folder (for example with nvm or pyenv) do not run; instead of such a Node.js, commands use the one from
+  `tantular setup`.
 
 Your environment variables are not passed on. The output goes to the model, so with a remote model it leaves
 your computer; known secret formats are removed first.
@@ -83,17 +109,21 @@ each session asks before sending code. Plain `http` is refused for internet addr
 SSH tunnel, for example `ssh -N -L 11435:127.0.0.1:11434 <server>` and `http://127.0.0.1:11435`.
 
 The server must allow the context the agent uses (32768 tokens; lower it with `--context-tokens`). With an
-OpenAI-compatible server the agent cannot set this, and some silently cut longer requests. If the model
-thinks at length before answering, try `--reasoning off`.
+OpenAI-compatible server the agent cannot set this, and some silently cut longer requests. A model that
+thinks needs room for it: if a task ends with `incomplete_reasoning_exhausted`, raise `--context-tokens`, if the
+server allows that much, or try `--reasoning off`.
 
 ## Measuring a model
 
 ```sh
 bin/tantular --eval              # local model
 bin/tantular --eval --hosted     # your own server
+bin/tantular --eval-hard --hosted
+bin/tantular --eval-hard --hosted --no-check   # without the second look
 ```
 
-This runs the 12 small JavaScript tasks in [`evals/`](../../evals/README.md) on throwaway copies, without
+This runs 12 small JavaScript tasks, or with `--eval-hard` 12 hard ones in JavaScript and Python, from
+[`evals/`](../../evals/README.md) on throwaway copies, without
 asking for each edit, and prints a score. It needs macOS, because a hidden check runs each result in the
 sandbox. One run is a rough indication: a difference of one or two tasks can be chance.
 
@@ -114,8 +144,8 @@ sandbox. One run is a rough indication: a difference of one or two tasks can be 
 - **Evidence.** Every task writes a hash-chained log under `~/.tantular-coder/agent-sessions/`, checked
   with `tantular-coder verify-evidence <session>/task-0001`.
 
-Limits per task: 30 steps, 60 tool calls, 30 minutes (including the time you take to answer), 4 MiB
-read, 4096 output tokens per reply. These are higher than the read-only commands' caps.
+Limits per pass (a task is one pass, plus up to two for the second look): 30 steps, 60 tool calls, 30 minutes (including the time you take to answer), 4 MiB
+read, and per reply the output that the context has left (4096 to 24576 tokens). These are higher than the read-only commands' caps.
 
 ## Limitations
 

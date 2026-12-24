@@ -77,6 +77,11 @@ export function providerRequestBytes(provider, req) {
   return { bytes: Buffer.byteLength(canonicalJson(engineRequest), 'utf8'), measure: 'engine-request-json' };
 }
 
+const CUT_OFF_HINT = 'Your last reply was cut off before it was complete. Think only briefly this time, then act. Write a large file in several smaller edits.';
+const EMPTY_HINT = 'Your last reply was empty. Continue: make the next tool call, or give your final answer if every requested change is made.';
+/** At temperature 0 a model would give an agent the same bad reply again. */
+const AGENT_RETRY_TEMPERATURE = 0.6;
+
 /**
  * What the interactive agent (src/agent/) supplies. The read-only commands never set it, and mode
  * 'agent' is refused without it, so the policy file's modes stay the only way to run them.
@@ -89,6 +94,7 @@ export function providerRequestBytes(provider, req) {
  *   afterToolCall?: (call: any, toolCtx: any, step: number, result: import('../security/policy/authorizer.mjs').ToolResult) => Promise<string | null>,
  *   onAnswer?: (step: number, signal: AbortSignal) => Promise<string | null>, a message sends the model back to work, null accepts its answer
  *   compactMessages: (messages: import('../providers/provider.mjs').Message[]) => number,
+ *   outputTokens: (messages: import('../providers/provider.mjs').Message[]) => number, the limit for the next reply
  * }} AgentExtension
  */
 /**
@@ -268,15 +274,19 @@ export async function runTask(opts) {
       /** @type {string|null} */
       let lastState = null;
       for (let attempt = 0; attempt <= opts.budgets.max_retries_per_step && !outcome; attempt += 1) {
-        const decision = decideReasoning({ requested: opts.reasoning ?? 'auto', capabilities, baseMaxOutputTokens: defaults.maxOutputTokens ?? 1024, lastState, attempt });
+        const decided = decideReasoning({ requested: opts.reasoning ?? 'auto', capabilities, baseMaxOutputTokens: defaults.maxOutputTokens ?? 1024, lastState, attempt });
+        // An agent asked the same thing again would do the same again, so it is told what went wrong. Only this request carries the hint.
+        const again = Boolean(agent) && lastState !== null;
+        const sent = again ? [...messages, /** @type {const} */ ({ role: 'user', content: lastState === STATES.EMPTY_RESPONSE ? EMPTY_HINT : CUT_OFF_HINT })] : messages;
+        const decision = agent ? { ...decided, maxOutputTokens: agent.outputTokens(sent) } : decided;
         const remainingMs = opts.budgets.timeout_seconds * 1000 - (performance.now() - started);
         /** @type {import('../providers/provider.mjs').ChatRequest} */
         const req = {
           system,
-          messages,
+          messages: sent,
           tools,
           reasoning: { mode: decision.mode },
-          sampling: { temperature: defaults.temperature ?? 0, ...(capabilities.seed ? { seed: defaults.seed ?? 42 } : {}) },
+          sampling: { temperature: again ? Math.max(AGENT_RETRY_TEMPERATURE, defaults.temperature ?? 0) : defaults.temperature ?? 0, ...(capabilities.seed ? { seed: defaults.seed ?? 42 } : {}) },
           limits: { maxOutputTokens: decision.maxOutputTokens, contextTokens: defaults.contextTokens ?? 8192, timeoutMs: Math.max(1, Math.floor(Math.min(opts.requestTimeoutMs ?? PER_REQUEST_TIMEOUT_MS, remainingMs))) },
           residency: { keepAlive: defaults.keepAlive ?? null },
         };
@@ -299,7 +309,7 @@ export async function runTask(opts) {
           sampling: req.sampling, residency: req.residency,
           // What the provider actually sent, where it can say (e.g. Vertex: sampling not applied, thinking level).
           ...(typeof opts.provider.appliedSettings === 'function' ? { provider_applied: opts.provider.appliedSettings(req) } : {}),
-          message_count: messages.length, tools: tools.map((t) => t.name), request_sha256: sha256(canonicalJson({ system, messages, tools })),
+          message_count: sent.length, tools: tools.map((t) => t.name), request_sha256: sha256(canonicalJson({ system, messages: sent, tools })),
         });
         const t0 = performance.now();
         let resp;

@@ -1,0 +1,9 @@
+{
+  "goal": "reader.py loses or damages rows when a file arrives in pieces. Make Reader follow its docstring, however the text is split. Python 3.9 or newer, standard library only.",
+  "tests": "state that survives any split",
+  "needs": "python3",
+  "solution": {
+    "deleted": [],
+    "answer": "Done."
+  }
+}

@@ -11,8 +11,12 @@ while [ -L "$self" ]; do
   case "$self" in /*) ;; *) self="$dir/$self" ;; esac
 done
 install="$(cd -P "$(dirname "$self")/.." && pwd)"
-node="${TANTULAR_NODE:-node}"
+own_node="$HOME/.tantular-coder/node" # put there by "tantular setup"; used for Tantular Coder only
+if [ -n "${TANTULAR_NODE:-}" ]; then node="$TANTULAR_NODE"
+elif [ -x "$own_node/bin/node" ]; then node="$own_node/bin/node"
+else node=node; fi
 conf="$HOME/.tantular-coder/hosted.conf"
+local_conf="$HOME/.tantular-coder/local.conf"
 keychain="tantular-hosted"
 
 # Ask for the server's address, model and key, check them, and save them. The key goes to the macOS
@@ -50,12 +54,110 @@ setup_hosted() {
   echo "Saved. Start with: tantular . --hosted"
 }
 
+# The confinement is verified for exact Node.js versions only (the first one listed is the newest), and the agent
+# refuses to start on any other. Offer that version for Tantular Coder alone, from nodejs.org, checked against the
+# published SHA-256 list. The Node.js that other programs use is not touched.
+setup_node() {
+  local supported want have name url tmp n
+  supported="$(sed -n "s/^export const SUPPORTED_NODE_VERSIONS = \\[\\(.*\\)\\];/\\1/p" "$install/src/security/permission-boundary.mjs" | tr -d "',")"
+  want="${supported%% *}"
+  have="$("$node" -v 2>/dev/null || true)"
+  [ "$have" != "$want" ] || return 0
+  case " $supported " in
+    *" ${have:-none} "*) echo "Your Node.js $have works, but it misses later security fixes." ;;
+    *) echo "Tantular Coder needs Node.js $want${have:+; this is $have}." ;;
+  esac
+  if [ -n "${TANTULAR_NODE:-}" ]; then echo "TANTULAR_NODE chooses that version. Change or unset it." >&2; else
+    case "$(uname) $(uname -m)" in
+      "Darwin arm64") name="node-$want-darwin-arm64" ;;
+      "Darwin x86_64") name="node-$want-darwin-x64" ;;
+      "Linux x86_64") name="node-$want-linux-x64" ;;
+      "Linux aarch64") name="node-$want-linux-arm64" ;;
+      *) echo "error: get it from https://nodejs.org/download/release/$want/" >&2; exit 2 ;;
+    esac
+    read -r -p "Download $want from nodejs.org, for Tantular Coder only (about 50 MB)? [y/N] " n
+    case "$n" in [yY]*)
+      url="https://nodejs.org/dist/$want"
+      mkdir -p "$HOME/.tantular-coder"
+      tmp="$(mktemp -d "$HOME/.tantular-coder/node-download-XXXXXX")"
+      if curl -fsSL --proto '=https' -o "$tmp/$name.tar.gz" "$url/$name.tar.gz" \
+        && curl -fsSL --proto '=https' -o "$tmp/sums" "$url/SHASUMS256.txt" \
+        && grep "  $name.tar.gz\$" "$tmp/sums" > "$tmp/sum" \
+        && (cd "$tmp" && { if command -v shasum >/dev/null; then shasum -a 256 -c sum; else sha256sum -c sum; fi; } >/dev/null) \
+        && tar xzf "$tmp/$name.tar.gz" -C "$tmp" && [ "$("$tmp/$name/bin/node" -v)" = "$want" ]; then
+        rm -rf "$own_node"
+        mv "$tmp/$name" "$own_node"
+        rm -rf "$tmp"
+        node="$own_node/bin/node"
+        echo "Node.js $want is ready."
+        return 0
+      fi
+      rm -rf "$tmp"
+      echo "error: the download failed or did not match its published checksum; nothing was installed" >&2; exit 1 ;;
+    esac
+  fi
+  case " $supported " in *" ${have:-none} "*) return 0 ;; esac
+  echo "Without it Tantular Coder cannot start." >&2; exit 2
+}
+
+# Prepare a model that runs on this computer: check Ollama and the memory, download the model after a yes,
+# try it once and remember it as the default. Nothing but the download uses the network.
+setup_local() {
+  local api="http://127.0.0.1:11434" mem free best n profile model size need reply
+  setup_node
+  command -v ollama >/dev/null || {
+    echo "Ollama, the free program that runs the model, is not installed." >&2
+    echo "Download it from https://ollama.com/download, open it once, then run this setup again." >&2; exit 2; }
+  curl -fsS --max-time 5 "$api/api/version" >/dev/null 2>&1 || {
+    echo "Ollama is installed but not running. Open the Ollama app (or run: ollama serve), then run this setup again." >&2; exit 2; }
+  if [ "$(uname)" = Darwin ]; then mem="$(sysctl -n hw.memsize)"; else mem="$(awk '/^MemTotal/ {printf "%.0f", $2 * 1024}' /proc/meminfo)"; fi
+  mem=$(( (mem + 536870912) / 1073741824 ))
+  echo "This computer has $mem GB of memory."
+  if [ "$mem" -ge 24 ]; then best=1; else best=2; fi
+  if [ "$mem" -lt 8 ]; then
+    echo "That is too little for a useful model. Use your own server (tantular --setup-hosted) or Gemini Helium (tantular --help)." >&2; exit 2
+  fi
+  echo "Models:"
+  echo "  1) Tantular        about 11 GB to download, for computers with 24 GB of memory or more"
+  echo "  2) Tantular Lite   about 4 GB to download, smaller and weaker"
+  read -r -p "Which one? [$best] " n
+  case "${n:-$best}" in
+    1) profile=tantular-latest; size=11 ;;
+    2) profile=tantular-lite; size=4 ;;
+    *) echo "error: type 1 or 2" >&2; exit 2 ;;
+  esac
+  model="$("$node" -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")).model' "$install/src/providers/profiles/$profile.json")"
+  if curl -fsS --max-time 15 "$api/api/tags" | "$node" -e 'const j=JSON.parse(require("node:fs").readFileSync(0,"utf8"));process.exit(j.models?.some((m)=>m.name===process.argv[1])?0:1)' "$model"; then
+    echo "$model is already on this computer."
+  else
+    free=$(( $(df -Pk "$HOME" | awk 'NR==2 {print $4}') / 1048576 )); need=$((size + 5))
+    [ "$free" -ge "$need" ] || { echo "error: only $free GB of disk space is free; this model needs about $need GB" >&2; exit 2; }
+    read -r -p "Download $model from ollama.com, about $size GB? [y/N] " n
+    case "$n" in [yY]*) ;; *) echo "Nothing was downloaded."; exit 1 ;; esac
+    OLLAMA_HOST=127.0.0.1:11434 ollama pull "$model" || { echo "error: the download failed. Run this setup again to go on where it stopped" >&2; exit 1; }
+  fi
+  echo "Trying the model. The first start can take a few minutes ..."
+  reply="$("$node" -p 'JSON.stringify({model:process.argv[1],stream:false,think:false,options:{num_predict:16,temperature:0},messages:[{role:"system",content:"You are a test."},{role:"user",content:"Reply with the word OK."}]})' "$model" \
+    | curl -fsS --max-time 600 -H 'Content-Type: application/json' -d @- "$api/api/chat" 2>/dev/null \
+    | "$node" -p 'JSON.parse(require("node:fs").readFileSync(0,"utf8")).message?.content?.trim()?"ok":""' 2>/dev/null)" || reply=""
+  [ "$reply" = ok ] || { echo "error: the model did not answer. Close other large programs and run this setup again, or choose the smaller model" >&2; exit 1; }
+  mkdir -p "$(dirname "$conf")"
+  (umask 077; printf '%s\n' "$profile" > "$local_conf")
+  if command -v tantular >/dev/null; then n=tantular; else n="$install/bin/tantular"; fi
+  echo "Ready. The model runs on this computer and your code stays here."
+  echo "Start with: $n <your project folder>"
+}
+
 real() { "$node" -e 'process.stdout.write(require("node:fs").realpathSync.native(process.argv[1]))' -- "$1"; }
 
+[ "$*" != setup ] || { setup_local; exit 0; } # a folder of that name: tantular ./setup
+
 folder="."
+profile=0
 helium=0
 hosted=0
 eval=0
+tasks=tasks
 project="${TANTULAR_VERTEX_PROJECT:-}"
 args=()
 while [ $# -gt 0 ]; do
@@ -63,10 +165,13 @@ while [ $# -gt 0 ]; do
     -h|--help) exec "$node" "$install/bin/tantular-agent.mjs" --help ;;
     --helium) helium=1; shift ;;
     --hosted) hosted=1; shift ;;
+    --no-check) args+=(--no-check); shift ;;
     --eval) eval=1; args+=(--eval); shift ;;
+    --eval-hard) eval=1; tasks=hard; args+=(--eval-hard); shift ;;
     --setup-hosted) setup_hosted; exit 0 ;;
     --vertex-project) project="${2:?--vertex-project needs a value}"; shift 2 ;;
-    --profile|--goal|-g|--context-tokens|--reasoning|--vertex-location) args+=("$1" "${2:?$1 needs a value}"); shift 2 ;;
+    --profile) profile=1; args+=("$1" "${2:?$1 needs a value}"); shift 2 ;;
+    --goal|-g|--context-tokens|--reasoning|--vertex-location) args+=("$1" "${2:?$1 needs a value}"); shift 2 ;;
     -*) echo "error: unknown option $1 (see: tantular --help)" >&2; exit 2 ;;
     *) folder="$1"; shift ;;
   esac
@@ -86,6 +191,12 @@ if [ "$hosted" = 1 ]; then
   fi
 fi
 
+# The model chosen in "tantular setup".
+if [ "$helium$hosted$profile" = 000 ] && [ -f "$local_conf" ]; then
+  read -r chosen < "$local_conf" || true
+  case "$chosen" in tantular-latest|tantular-lite) args+=(--profile "$chosen") ;; esac
+fi
+
 if [ "$helium" = 1 ]; then
   # The project is never taken from the active gcloud configuration, which may be a production one.
   [ -n "$project" ] || { echo "error: --helium needs --vertex-project <id> (or TANTULAR_VERTEX_PROJECT)" >&2; exit 2; }
@@ -100,7 +211,7 @@ if [ "$eval" = 1 ]; then
   # The tasks are done on copies, so the model never sees the solutions or the checks.
   mkdir -p "$HOME/.tantular-coder/eval-work"
   folder="$(mktemp -d "$HOME/.tantular-coder/eval-work/$(date +%Y%m%d-%H%M%S)-XXXXXX")"
-  for task in "$install"/evals/tasks/*/; do cp -R "${task}files" "$folder/$(basename "$task")"; done
+  for task in "$install/evals/$tasks"/*/; do cp -R "${task}files" "$folder/$(basename "$task")"; done
 fi
 sessions="$HOME/.tantular-coder/agent-sessions"
 mkdir -p "$sessions"
@@ -111,6 +222,8 @@ session="$(mktemp -d "$sessions/$(date +%Y%m%d-%H%M%S)-XXXXXX")"
 umask 022
 
 install="$(real "$install")"; folder="$(real "$folder")"; session="$(real "$session")"
+# The agent cannot resolve a home directory it may not read, so it gets the real path from here.
+HOME="$(real "$HOME")"; export HOME
 
 # Node 22.17 exposes "/" when read grants span two top-level directories in the wrong order (see
 # src/security/permission-boundary.mjs, which refuses such a start). The odd one out must come last.
@@ -122,11 +235,23 @@ fi
 
 if [ "$(uname)" = Darwin ]; then
   mkdir -m 700 "$session/commands"
+  # Commands use the operator's own Node.js. If there is none, or it lies in the home folder, where the sandbox
+  # lets no program read, they use the one from setup.
+  command_path="$PATH"; command_node=""
+  if [ -x "$own_node/bin/node" ]; then
+    command_node="$(real "$own_node")"
+    theirs="$(command -v node || true)"
+    [ -z "$theirs" ] || theirs="$(real "$theirs")"
+    case "$theirs" in
+      ""|/Users/*) command_path="$command_node/bin:$PATH" ;;
+      *) command_path="$PATH:$command_node/bin" ;;
+    esac
+  fi
   # A clean environment: no tokens. exec below keeps this process ID, so the helper sees the agent as its
   # parent and ends with it.
-  env -i PATH="$PATH" HOME="$HOME" LANG="${LANG:-en_US.UTF-8}" "$node" --permission --allow-child-process \
+  env -i PATH="$command_path" HOME="$HOME" LANG="${LANG:-en_US.UTF-8}" "$node" --permission --allow-child-process \
     "--allow-fs-read=$install" "--allow-fs-read=$session/commands" "--allow-fs-write=$session/commands" \
-    "$install/bin/tantular-runner.mjs" "$folder" "$session/commands" </dev/null >/dev/null 2>&1 &
+    "$install/bin/tantular-runner.mjs" "$folder" "$session/commands" "$command_node" </dev/null >/dev/null 2>&1 &
 fi
 
 exec "$node" --permission \

@@ -20,19 +20,23 @@ import { ConsentLedger } from '../../src/security/consent.mjs';
 import { createClock } from '../../src/core/clock.mjs';
 import { MockProvider } from '../../src/providers/mock.mjs';
 
+/** Node 22.24.0 refuses to resolve paths that are not granted, so some launches are refused under another rule. */
+const byNode = (/** @type {string} */ on2217, /** @type {string} */ on2224) => ({ 'v22.17.0': on2217, 'v22.24.0': on2224 })[process.version] ?? assert.fail(`not measured on ${process.version}`);
+const denied = (/** @type {string} */ rule) => new RegExp(`POLICY_DENIED \\(${rule}\\)`);
+
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const BIN = path.join(ROOT, 'bin', 'tantular-coder.mjs');
 const MODEL_COMMANDS = ['analyze', 'plan', 'propose'];
 
 function cli(args, nodeFlags = [], env = {}) {
-  const r = spawnSync(process.execPath, [...nodeFlags, BIN, ...args], { encoding: 'utf8', timeout: 30_000, env: { ...process.env, NO_COLOR: '1', ...env } });
+  const r = spawnSync(process.execPath, [...nodeFlags, BIN, ...args], { encoding: 'utf8', timeout: 30_000, env: { ...process.env, NO_COLOR: '1', FORCE_COLOR: undefined, ...env } });
   return { code: r.status, stdout: r.stdout, stderr: r.stderr };
 }
 
 /** Spawn asynchronously so an in-process loopback server can answer if (wrongly) contacted. */
 function cliAsync(args, env = {}) {
   return new Promise((resolve) => {
-    const p = spawn(process.execPath, [BIN, ...args], { env: { ...process.env, NO_COLOR: '1', ...env } });
+    const p = spawn(process.execPath, [BIN, ...args], { env: { ...process.env, NO_COLOR: '1', FORCE_COLOR: undefined, ...env } });
     let stdout = '';
     let stderr = '';
     p.stdout.on('data', (d) => (stdout += d));
@@ -100,7 +104,7 @@ test('permission model active: confined run succeeds; evidence and manifest reco
     // is not granted, so the H02 creation-directory check fails closed) -> refused, nothing created
     const absent = cli(args, grantsFor(ev));
     assert.equal(absent.code, 3, absent.stderr);
-    assert.match(absent.stderr, /POLICY_DENIED \(evidence-unverifiable\)/);
+    assert.match(absent.stderr, denied(byNode('evidence-unverifiable', 'permission-grant-unexpected')));
     assert.equal(absent.stdout, '');
     assert.equal(existsSync(ev), false);
     assert.deepEqual(readdirSync(evRoot), []);
@@ -117,7 +121,7 @@ test('permission model active: confined run succeeds; evidence and manifest reco
     assert.equal(events.find((e) => e.type === 'run.started').data.execution_confinement, 'permission-model');
     assert.equal(events.some((e) => e.type === 'security.exception'), false);
     const m = readManifest(ev);
-    assert.equal(m.tantular_coder_version, '0.2.0-alpha.1');
+    assert.equal(m.tantular_coder_version, '0.3.0-alpha.1');
     assert.equal(m.permission_model_active, true);
     assert.deepEqual(m.execution_confinement, { mode: 'permission-model', source: 'node --permission', security_exception: false, declared_by: 'caller', verified_by_engine: false });
     assert.equal(hashTree(w.root), before);
@@ -198,7 +202,7 @@ test('no automatic fallback: a confined run that hits a permission refusal fails
     const flags = ['--permission', `--allow-fs-read=${w.root}`, `--allow-fs-read=${scriptPath}`, `--allow-fs-write=${ev}`, `--allow-fs-read=${ROOT}`];
     const r = cli(['propose', '--workspace', w.root, '--goal', 'x', '--provider', 'mock', '--mock-script', scriptPath, '--evidence-dir', ev], flags);
     assert.equal(r.code, 3);
-    assert.match(r.stderr, /POLICY_DENIED \(permission-grant-missing\)/);
+    assert.match(r.stderr, denied(byNode('permission-grant-missing', 'permission-grant-unexpected')));
     assert.ok(!r.stderr.includes('WARNING'));
     assert.ok(!r.stdout.includes('status:'));
     assert.deepEqual(readdirSync(evRoot), []);
@@ -279,7 +283,7 @@ function parsePosix(cmd) {
 }
 
 const run = (argv, env = {}) => {
-  const r = spawnSync(argv[0], argv.slice(1), { encoding: 'utf8', timeout: 30_000, env: { ...process.env, NO_COLOR: '1', ...env } });
+  const r = spawnSync(argv[0], argv.slice(1), { encoding: 'utf8', timeout: 30_000, env: { ...process.env, NO_COLOR: '1', FORCE_COLOR: undefined, ...env } });
   return { code: r.status, stdout: r.stdout, stderr: r.stderr };
 };
 
@@ -577,7 +581,7 @@ for (const mode of ['confined', 'exception']) {
         // created, no provider work; it is created beforehand (mode 0700), as doctor requires
         const r = cli([...base(absent), '--goal=-x: describe', '--max-steps', '2'], nodeFlags(absent));
         assert.equal(r.code, 3, r.stderr);
-        assert.match(r.stderr, /POLICY_DENIED \(evidence-unverifiable\)/);
+        assert.match(r.stderr, denied(byNode('evidence-unverifiable', 'permission-grant-unexpected')));
         assert.equal(existsSync(absent), false, 'absent destination stays absent');
         mkdirSync(absent, { mode: 0o700 });
       }

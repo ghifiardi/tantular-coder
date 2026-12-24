@@ -96,7 +96,7 @@ Paths are compared in normalized, canonical (on-disk) form; repeated grants coun
 carry rule IDs: `permission-grant-unparseable` (syntax or sources that cannot be enumerated exactly:
 comma "lists", relative paths, values on `--permission`, negated permission flags, ambiguous
 `NODE_OPTIONS` quoting, `--experimental-config-file`/`--experimental-default-config-file`, a Node
-version other than 22.17.0); `permission-grant-unexpected` (an extra or broader grant, a wildcard, a
+version other than 22.24.0 or 22.17.0); `permission-grant-unexpected` (an extra or broader grant, a wildcard, a
 symbolic-link or case alias, a write grant on a read-only path, `--allow-child-process`,
 `--allow-worker`, `--allow-addons` or `--allow-wasi`); `permission-grant-missing` (an expected grant
 is absent). A secondary check asks `process.permission.has()` whether each expected path is granted
@@ -123,6 +123,15 @@ probe of `/` refuses every affected launch, failing closed. Doctor orders the gr
 second top-level directory holding a single grant comes last, which was not affected in any measured
 case; layouts spanning three or more top-level directories, or two each holding several grants, are
 reported as unable to produce a compliant invocation on Node 22.17.
+
+**Node 22.24.0 is supported and preferred.** Node 22.17.0 lacks later security fixes of the permission model, among them
+CVE-2026-58043, CVE-2026-21715 and CVE-2026-106073. Measured on Linux: 22.24.0 reads the permission flags in the same
+way; none of 310 grant orders exposed `/` (22.17.0: 288); in 150 random grant sets no path outside the grants was
+reported as granted (22.17.0: 27 sets). On 22.24.0, resolving a path needs a read grant. Some launches with a missing or
+wrong grant are therefore refused under another rule ID than on 22.17.0; they are refused on both. Neither version stops
+reads through a symbolic link inside a granted directory; the workspace layer refuses such links itself. If `HOME` is a
+symbolic link, the `tantular-coder` commands cannot recognise the real home directory on 22.24.0 unless it is granted;
+`bin/tantular` passes the resolved path.
 
 **Unconfined runs are not equivalent to confined runs.** With `--allow-unconfined`, the runtime
 filesystem read/write restrictions and the runtime child-process and worker restrictions are absent.
@@ -348,7 +357,7 @@ Residual risks:
   commands refuse permission grants that differ from the exact expected set, from `execArgv` or
   `NODE_OPTIONS`. Node 22 offers no API listing the effective runtime permissions, so validation
   covers the launch configuration and selected `process.permission.has()` probes only. It depends on
-  measured Node 22.17 behaviour (flag spellings, `NODE_OPTIONS` parsing, grant matching), refuses
+  measured Node 22.17.0 and 22.24.0 behaviour (flag spellings, `NODE_OPTIONS` parsing, grant matching), refuses
   other Node versions, and must be re-validated on every Node upgrade. On Node 22.17 some grant
   orders across top-level directories expose a listing of `/`; affected launches are refused rather
   than corrected. `summary`, `search`, the `--allow-unconfined` exception and direct engine callers

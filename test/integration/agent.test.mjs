@@ -2,13 +2,14 @@
 // workspaces, and launcher checks that stop before any provider is contacted.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, statSync, chmodSync, symlinkSync, writeFileSync, rmSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, chmodSync, symlinkSync, writeFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { makeWorkspace, tempDir, hashTree, CANARY } from '../helpers/fs.mjs';
-import { AgentSession, compactor, AGENT_BUDGETS } from '../../src/agent/session.mjs';
+import { AgentSession, compactor, freshLook, AGENT_BUDGETS } from '../../src/agent/session.mjs';
 import { visible, cleanTask, Input } from '../../src/agent/cli.mjs';
 import { planChange, applyChange, reviewFlags } from '../../src/agent/edit-tools.mjs';
 import { runTask } from '../../src/core/engine.mjs';
@@ -37,6 +38,7 @@ function setup(o = {}) {
   const w = makeWorkspace(o.files ?? FILES);
   const workspace = Workspace.open(w.root);
   const clock = createClock({ fixedIso: '2026-01-01T00:00:00.000Z' });
+  const passes = [];
   const { policy, hash } = loadPolicy();
   const base = tempDir('tc-agent-ev-');
   const asked = [];
@@ -44,7 +46,7 @@ function setup(o = {}) {
   const logs = [];
   const scripts = [...(o.scripts ?? [])];
   const session = new AgentSession({
-    workspace, policy, policyHash: hash, consent: new ConsentLedger(clock), contextTokens: 32768, budgets: o.budgets, deterministic: true,
+    workspace, policy, policyHash: hash, consent: new ConsentLedger(clock), contextTokens: 32768, budgets: o.budgets, deterministic: true, check: () => o.check ?? false, onPass: (why) => passes.push(why),
     createProvider: () => {
       const provider = new MockProvider({ script: scripts.shift() ?? [] });
       providers.push(provider);
@@ -60,7 +62,7 @@ function setup(o = {}) {
       return o.approve ? o.approve(c, { root: w.root, signal }) : { approve: true, source: 'operator' };
     },
   });
-  return { ...w, workspace, session, asked, providers, logs, read: (f) => readFileSync(path.join(w.root, f), 'utf8') };
+  return { ...w, workspace, session, passes, asked, providers, logs, read: (f) => readFileSync(path.join(w.root, f), 'utf8') };
 }
 const ctxOf = (s) => ({ workspace: s.workspace, changes: [], approvals: new Set() });
 const rule = (r) => (e) => e.rule === r || e.code === r;
@@ -321,6 +323,36 @@ test('launcher: refuses its own installation, unknown options, a missing project
   assert.match(direct.stderr, /permission model is not active/);
 });
 
+test('launcher: commands get the Node.js from setup only when the operator has none that the sandbox can read', () => {
+  const ws = makeWorkspace({ 'a.js': '1' }).root;
+  const run = (theirs, installed = true) => {
+    const home = tempDir('tc-agent-home-');
+    const bin = path.join(home, 'bin');
+    const own = path.join(home, '.tantular-coder', 'node');
+    mkdirSync(bin);
+    const tool = (dir, f, body) => { mkdirSync(dir, { recursive: true }); writeFileSync(path.join(dir, f), `#!/bin/bash\n${body}\n`); chmodSync(path.join(dir, f), 0o755); };
+    tool(bin, 'uname', 'echo Darwin');
+    // stands in for starting the helper
+    tool(bin, 'env', `printf "%s\\n" "$@" > "$HOME/helper"; for a in "$@"; do case "$a" in --*) ;; */commands) echo '{"ok":false,"problem":"not started"}' > "$a/ready.json" ;; esac; done`);
+    const real = `exec '${process.execPath}' "$@"`;
+    if (installed) tool(path.join(own, 'bin'), 'node', real);
+    // For "/Users/...", which does not exist everywhere, the real path is faked.
+    if (theirs) tool(bin, 'node', real);
+    if (theirs === 'home' && installed) tool(path.join(own, 'bin'), 'node', `case "\${!#}" in "$HOME/bin/node") printf ${path.join('/Users', 'someone', 'node')} ;; *) ${real} ;; esac`);
+    const r = spawnSync('/bin/bash', [path.join(ROOT, 'bin', 'tantular'), ws], { env: { HOME: home, PATH: `${bin}:/usr/bin:/bin`, ...(theirs || installed ? {} : { TANTULAR_NODE: process.execPath }) }, encoding: 'utf8', input: '' });
+    for (let i = 0; i < 100 && !existsSync(path.join(home, 'helper')); i += 1) spawnSync('/bin/sleep', ['0.02']);
+    const args = readFileSync(path.join(home, 'helper'), 'utf8').trimEnd().split('\n');
+    const entry = args.find((a) => a.startsWith('PATH=')).slice(5).split(':');
+    return { status: r.status, at: entry.findIndex((d) => d.endsWith('/.tantular-coder/node/bin')), last: entry.length - 1, granted: args.some((a) => a.endsWith('/.tantular-coder/node')) };
+  };
+  const mine = run('system');
+  const closed = realpathSync(tempDir('tc-agent-home-')).startsWith('/Users/'); // where the test itself may live on a Mac
+  assert.deepEqual([mine.at, mine.granted], [closed ? 0 : mine.last, true], 'their own Node.js comes first');
+  assert.deepEqual([run('home').at, run('home').granted], [0, true]);
+  assert.deepEqual([run(null).at], [0]);
+  assert.deepEqual([run('system', false).at, run('system', false).granted], [-1, false]);
+});
+
 test('agent on the Vertex provider: parallel calls with one declined edit replay correctly; evidence stays minimal', async () => {
   const s = setup();
   const env = 'TC_AGENT_TEST_ACCESS_TOKEN';
@@ -511,4 +543,213 @@ test('launcher: setup refuses an unencrypted internet address before it asks for
     assert.match(r.stderr, /unencrypted|credentials/, a);
   }
   for (const a of ['http://127.0.0.1:11435', 'https://gpu.example.com/v1']) assert.match(setupWith(a).calls, /^curl /, a);
+});
+
+test('launcher: setup downloads a local model only after a yes, tries it and remembers it', async () => {
+  const model = 'ghifidanukusumo/tantular:lite';
+  const run = (answers, { ollama = true, running = true, has = false, answer = 'OK' } = {}) => {
+    const home = tempDir('tc-agent-home-');
+    const bin = path.join(home, 'bin');
+    mkdirSync(bin);
+    const fake = (f, body) => { writeFileSync(path.join(bin, f), `#!/bin/bash\necho "${f} $*" >> "$HOME/calls"\n${body}\n`); chmodSync(path.join(bin, f), 0o755); };
+    fake('uname', 'echo Darwin');
+    fake('sysctl', 'echo 17179869184');
+    fake('df', 'echo header; echo "disk 1 1 104857600 1% /"');
+    if (ollama) fake('ollama', 'exit 0');
+    fake('curl', `case "$*" in *version*) exit ${running ? 0 : 7} ;; *tags*) echo '${JSON.stringify({ models: has ? [{ name: model }] : [] })}' ;; *chat*) cat > "$HOME/sent"; echo '${JSON.stringify({ message: { content: answer } })}' ;; esac`);
+    const env = { HOME: home, USER: 'u', PATH: `${bin}:/usr/bin:/bin`, TANTULAR_NODE: process.execPath };
+    const r = spawnSync('/bin/bash', [path.join(ROOT, 'bin', 'tantular'), 'setup'], { env, encoding: 'utf8', input: answers });
+    const file = (f) => (existsSync(path.join(home, f)) ? readFileSync(path.join(home, f), 'utf8') : '');
+    return { ...r, calls: file('calls'), sent: file('sent'), saved: file('.tantular-coder/local.conf') };
+  };
+  const ok = run('\ny\n');
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.match(ok.stdout, /has 16 GB[^]*Ready\./);
+  assert.match(ok.calls, new RegExp(`ollama pull ${model}`));
+  assert.equal(JSON.parse(ok.sent).model, model);
+  assert.equal(ok.saved, 'tantular-lite\n');
+  const no = run('\nn\n');
+  assert.deepEqual([no.status, no.saved, /pull/.test(no.calls)], [1, '', false]);
+  const present = run('2\n', { has: true });
+  assert.deepEqual([present.status, present.saved, /pull/.test(present.calls)], [0, 'tantular-lite\n', false]);
+  const silent = run('2\n', { has: true, answer: '' });
+  assert.deepEqual([silent.status, silent.saved], [1, '']);
+  assert.match(run('', { running: false }).stderr, /not running/);
+  if (!existsSync('/usr/bin/ollama')) assert.match(run('', { ollama: false }).stderr, /ollama\.com\/download/);
+});
+
+test('launcher: setup installs the verified Node.js for itself only after a yes, and only if the checksum matches', () => {
+  const want = 'v22.24.0';
+  const name = `node-${want}-darwin-arm64`;
+  const run = (answers, { have = 'v26.1.0', broken = false } = {}) => {
+    const home = tempDir('tc-agent-home-');
+    const bin = path.join(home, 'bin');
+    const fake = (f, body) => { mkdirSync(path.dirname(f), { recursive: true }); writeFileSync(f, `#!/bin/bash\n${body}\n`); chmodSync(f, 0o755); };
+    fake(path.join(home, 'site', name, 'bin', 'node'), `[ "$1" = -v ] && echo ${want}`);
+    const packed = path.join(home, `${name}.tar.gz`);
+    assert.equal(spawnSync('/usr/bin/tar', ['czf', packed, '-C', path.join(home, 'site'), name]).status, 0);
+    const sum = createHash('sha256').update(readFileSync(packed)).digest('hex');
+    writeFileSync(path.join(home, 'sums'), `${broken ? '0'.repeat(64) : sum}  ${name}.tar.gz\n${sum}  other-${name}.tar.gz\n`);
+    fake(path.join(bin, 'uname'), '[ "$1" = -m ] && echo arm64 || echo Darwin');
+    if (have) fake(path.join(bin, 'node'), `[ "$1" = -v ] && echo ${have}`);
+    fake(path.join(bin, 'curl'), `echo "$*" >> "$HOME/calls"; while [ $# -gt 1 ]; do [ "$1" = -o ] && out="$2"; shift; done; case "$1" in *.tar.gz) cp "$HOME/${name}.tar.gz" "$out" ;; *SHASUMS256.txt) cp "$HOME/sums" "$out" ;; *) exit 1 ;; esac`);
+    fake(path.join(bin, 'ollama'), 'exit 0'); // setup then stops, because the server does not answer
+    const r = spawnSync('/bin/bash', [path.join(ROOT, 'bin', 'tantular'), 'setup'], { env: { HOME: home, PATH: `${bin}:/usr/bin:/bin` }, encoding: 'utf8', input: answers });
+    const own = path.join(home, '.tantular-coder');
+    return { ...r, installed: existsSync(path.join(own, 'node', 'bin', 'node')), left: existsSync(own) ? readdirSync(own) : [], calls: existsSync(path.join(home, 'calls')) ? readFileSync(path.join(home, 'calls'), 'utf8') : '' };
+  };
+  const ok = run('y\n');
+  assert.match(ok.stdout, /needs Node\.js v22\.24\.0; this is v26\.1\.0[^]*is ready/);
+  assert.match(ok.stderr, /not running/, 'goes on to the model');
+  assert.deepEqual([ok.installed, ok.left], [true, ['node']]);
+  assert.match(ok.calls, /https:\/\/nodejs\.org\/dist\/v22\.24\.0\/node-v22\.24\.0-darwin-arm64\.tar\.gz/);
+  const no = run('n\n');
+  assert.deepEqual([no.status, no.installed, no.calls], [2, false, '']);
+  const bad = run('y\n', { broken: true });
+  assert.deepEqual([bad.status, bad.installed, bad.left], [1, false, []]);
+  assert.match(bad.stderr, /did not match/);
+  const older = run('n\n', { have: 'v22.17.0' });
+  assert.match(older.stdout, /works, but it misses later security fixes/);
+  assert.match(older.stderr, /not running/, 'an older supported version may go on');
+  const newest = run('', { have: want });
+  assert.doesNotMatch(newest.stdout, /Node/);
+});
+
+test('agent: finished work is checked with a fresh context, and what the check repairs is checked once more', async () => {
+  const wrong = { ...FIX, replace: 'return a * b;' };
+  const s = setup({ check: true, scripts: [
+    [call('edit_file', wrong), say('Fixed, secret reasoning.')],
+    [call('read_file', { path: 'src/math.js' }), call('edit_file', { path: 'src/math.js', find: 'a * b', replace: 'a + b' }), say('It multiplied; now it adds.')],
+    [say('No mistakes found.')],
+  ] });
+  try {
+    const r = await s.session.run('make add return the sum');
+    assert.deepEqual([r.status, r.files, s.passes], ['completed', ['src/math.js'], ['check', 'check']]);
+    assert.equal(r.answer, 'Fixed, secret reasoning.\n\nSecond look: It multiplied; now it adds.\n\nSecond look: No mistakes found.');
+    assert.match(s.read('src/math.js'), /a \+ b/);
+    const [first, second, third] = s.providers.map((p) => p.requests[0].messages);
+    assert.equal(second.length, 1, 'a new conversation');
+    assert.match(second[0].content, /Operator goal:\nmake add return the sum\n/);
+    assert.match(second[0].content, /-  return a - b;\n\+  return a \* b;/);
+    assert.ok(!second[0].content.includes('secret reasoning'));
+    assert.match(third[0].content, /-  return a - b;\n\+  return a \+ b;/, 'the net change');
+    assert.ok(!first[0].content.includes('Your task now is to check'));
+    assert.equal(r.usage.steps, 6);
+    assert.equal(s.session.history.length, 1);
+    assert.equal(s.logs.length, 3);
+    for (const l of s.logs) assert.equal(verifyEvidenceDir(l.dir).ok, true);
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('agent: nothing to check after an answer, after /check off, or when only declined', async () => {
+  for (const [o, scripts] of /** @type {any[]} */ ([
+    [{ check: true }, [[say('It adds.')]]],
+    [{ check: false }, [[call('edit_file', FIX), say('Done.')]]],
+    [{ check: true, approve: () => ({ approve: false }) }, [[call('edit_file', FIX), say('Declined.')]]],
+  ])) {
+    const s = setup({ ...o, scripts });
+    try {
+      assert.equal((await s.session.run('x')).status, 'completed');
+      assert.deepEqual([s.passes, s.providers.length], [[], 1]);
+    } finally {
+      s.cleanup();
+    }
+  }
+});
+
+test('agent: the check knows what the operator declined, and asks for approval like any other task', async () => {
+  let n = 0;
+  const s = setup({ check: true, approve: (c) => ({ approve: (n += 1) === 1, reason: 'keep the name' }), scripts: [
+    [call('edit_file', FIX), call('edit_file', { path: 'README.md', find: '# demo', replace: '# other' }), say('Done.')],
+    [call('edit_file', { path: 'README.md', find: '# demo', replace: '# third' }), say('Checked.')],
+  ] });
+  try {
+    const r = await s.session.run('fix add');
+    assert.equal(r.status, 'completed');
+    assert.equal(s.asked.length, 3);
+    assert.equal(s.read('README.md'), '# demo\n');
+    assert.match(s.providers[1].requests[0].messages[0].content, /declined some changes[^]*- edit README\.md: keep the name/);
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('agent: work that stopped halfway goes on with a fresh context, at most twice; a stop by the operator does not', async () => {
+  const empty = { response: { content: '', reasoningText: 'hmm', finishReason: 'stop' } };
+  const s = setup({ check: true, scripts: [[call('edit_file', FIX), empty, empty], [say('Finished.')], [empty, empty], [empty, empty], [empty, empty]] });
+  try {
+    const r = await s.session.run('fix add');
+    assert.deepEqual([r.status, r.answer, r.files, s.passes], ['completed', 'Finished.', ['src/math.js'], ['continue']]);
+    assert.match(s.providers[1].requests[0].messages[0].content, /stopped before it was finished[^]*return a \+ b;/);
+    const again = await s.session.run('and more');
+    assert.deepEqual([again.status, again.reason, s.passes.length], ['failed', 'empty_response', 3]);
+  } finally {
+    s.cleanup();
+  }
+  const done = setup({ check: true, scripts: [[call('edit_file', FIX), say('Done.')], [empty, empty], [empty, empty]] });
+  try {
+    const r = await done.session.run('fix add');
+    assert.deepEqual([r.status, done.passes], ['completed', ['check', 'continue']]);
+    assert.match(r.answer, /^Done\.\n\nSecond look: not finished/);
+  } finally {
+    done.cleanup();
+  }
+  const stop = new AbortController();
+  const c = setup({ check: true, approve: () => { stop.abort(new Error('interrupted')); return { approve: true, source: 'operator' }; }, scripts: [[call('edit_file', FIX), say('Done.')]] });
+  try {
+    await c.session.run('fix add', stop.signal);
+    assert.deepEqual(c.passes, []);
+  } finally {
+    c.cleanup();
+  }
+});
+
+test('agent: an empty reply is not answered with the same request', async () => {
+  const s = setup({ files: FILES, scripts: [[{ response: { content: '', reasoningText: 'hmm', finishReason: 'stop' } }, say('Done.')]] });
+  try {
+    const r = await s.session.run('explain');
+    assert.deepEqual([r.status, r.answer], ['completed', 'Done.']);
+    const [a, b] = s.providers[0].requests;
+    assert.equal(b.messages.length, a.messages.length + 1);
+    assert.match(b.messages.at(-1).content, /was empty/);
+    assert.deepEqual([a.sampling.temperature, b.sampling.temperature], [0, 0.6]);
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('agent: a reply may use the context that is left; one that is cut off is asked for again with a hint, once', async () => {
+  const cut = { response: { content: '', reasoningText: 'hmm '.repeat(50), finishReason: 'length' } };
+  const s = setup({ files: { ...FILES, 'big.txt': 'word '.repeat(9000) }, scripts: [[call('read_file', { path: 'big.txt' }), cut, say('Short.')], [cut, cut]] });
+  try {
+    const r = await s.session.run('explain');
+    assert.deepEqual([r.status, r.answer], ['completed', 'Short.']);
+    const [a, b, c] = s.providers[0].requests;
+    assert.equal(a.limits.maxOutputTokens, 24576);
+    assert.ok(b.limits.maxOutputTokens < a.limits.maxOutputTokens && b.limits.maxOutputTokens >= 4096, String(b.limits.maxOutputTokens));
+    assert.equal(c.messages.length, b.messages.length + 1);
+    assert.match(c.messages.at(-1).content, /cut off/);
+    assert.deepEqual([a, b, c].map((x) => x.sampling.temperature), [0, 0, 0.6]);
+    const again = await s.session.run('explain');
+    assert.deepEqual([again.status, again.reason], ['incomplete', 'incomplete_token_exhausted']);
+    assert.equal(s.providers[1].requests.length, 2);
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('a fresh look must keep what the code did before, and names what it may not repair', () => {
+  const change = /** @type {any} */ ({ kind: 'edit', rel: 'a.js', before: 'x.filter(ok);\n', after: 'x;\n' });
+  for (const why of /** @type {const} */ (['check', 'continue'])) {
+    for (const commands of [true, false]) {
+      const text = freshLook(why, [change], [], commands);
+      assert.match(text, /every line the changes removed/);
+      assert.match(text, /keep what the old code did/);
+      assert.match(text, /name it in your answer/);
+      assert.match(text, /-x\.filter\(ok\);/);
+      assert.deepEqual([...text.matchAll(/^(\d)\. /gm)].map((m) => m[1]), ['1', '2', '3', '4', '5', '6']);
+    }
+  }
 });

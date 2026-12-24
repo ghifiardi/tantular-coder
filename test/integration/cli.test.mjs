@@ -20,11 +20,15 @@ import {
   ASSURANCE_STATEMENT,
 } from '../../src/security/permission-boundary.mjs';
 
+/** Node 22.24.0 refuses to resolve paths that are not granted, so some launches are refused under another rule. */
+const byNode = (/** @type {string} */ on2217, /** @type {string} */ on2224) => ({ 'v22.17.0': on2217, 'v22.24.0': on2224 })[process.version] ?? assert.fail(`not measured on ${process.version}`);
+const denied = (/** @type {string} */ rule) => new RegExp(`POLICY_DENIED \\(${rule}\\)`);
+
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const BIN = path.join(ROOT, 'bin', 'tantular-coder.mjs');
 
 function cli(args, nodeFlags = []) {
-  const r = spawnSync(process.execPath, [...nodeFlags, BIN, ...args], { encoding: 'utf8', timeout: 30_000, env: { ...process.env, NO_COLOR: '1' } });
+  const r = spawnSync(process.execPath, [...nodeFlags, BIN, ...args], { encoding: 'utf8', timeout: 30_000, env: { ...process.env, NO_COLOR: '1', FORCE_COLOR: undefined } });
   return { code: r.status, stdout: r.stdout, stderr: r.stderr };
 }
 
@@ -137,7 +141,7 @@ test('under --permission, reading outside the granted paths fails even if app ch
   try {
     const r = cli(['summary', '--workspace', w.root], ['--permission', `--allow-fs-read=${ROOT}`]);
     assert.equal(r.code, 3);
-    assert.match(r.stderr, /permission model refused FileSystemRead/);
+    assert.match(r.stderr, new RegExp(byNode('permission model refused FileSystemRead', 'POLICY_DENIED \\(workspace-not-found\\)')));
     assert.equal(r.stdout, '');
   } finally {
     w.cleanup();
@@ -153,7 +157,7 @@ test('permission-model refusal is reported cleanly, without a stack trace (M10 f
     const r = cli(['analyze', '--workspace', w.root, '--goal', 'x', '--provider', 'mock', '--evidence-dir', run],
       ['--permission', `--allow-fs-read=${w.root}`, `--allow-fs-write=${run}`, `--allow-fs-read=${ROOT}`]);
     assert.equal(r.code, 3);
-    assert.match(r.stderr, /POLICY_DENIED \(permission-grant-missing\)/);
+    assert.match(r.stderr, denied(byNode('permission-grant-missing', 'permission-grant-unexpected')));
     assert.ok(!r.stderr.includes('    at '), 'no stack trace');
   } finally {
     w.cleanup();
@@ -205,7 +209,7 @@ test('model output with escape sequences is sanitised end to end', () => {
 
 /** Spawn the CLI with exact node flags and an exact NODE_OPTIONS (inherited NODE_OPTIONS removed). */
 function launch(nodeFlags, args, { nodeOptions, env = {}, cwd } = {}) {
-  const base = { ...process.env, NO_COLOR: '1', ...env };
+  const base = { ...process.env, NO_COLOR: '1', FORCE_COLOR: undefined, ...env };
   delete base.NODE_OPTIONS;
   if (nodeOptions !== undefined) base.NODE_OPTIONS = nodeOptions;
   return new Promise((resolve) => {
@@ -438,7 +442,7 @@ test('H03: the expected set follows the evidence mode (explicit, default root, m
     ]) {
       const r = await launch(flags, inArgs);
       assert.equal(r.code, 3, label);
-      assert.match(r.stderr, /POLICY_DENIED \(permission-grant-missing\)/, label);
+      assert.match(r.stderr, denied(byNode('permission-grant-missing', 'permission-grant-unparseable')), label);
     }
     // an input file's directory instead of the file is broader
     const dirGrant = await launch(['--permission', ws, `--allow-fs-read=${f.w.base}`, inst], inArgs);
@@ -506,9 +510,9 @@ test('H03 unit: NODE_OPTIONS tokenizing, enumeration, version pin and secondary 
   const e = enumerateLaunchGrants({ execArgv: ['--permission', '--allow-fs-read', '/a', '--allow_fs_write=/b', '--stack-size=900'], nodeOptions: '--allow-fs-read=/c', nodeVersion: 'v22.17.0' });
   assert.equal(e.enabled, true);
   assert.deepEqual(e.grants.map((g) => `${g.scope}:${g.value}:${g.source}`), ['fs.read:/a:execArgv', 'fs.write:/b:execArgv', 'fs.read:/c:NODE_OPTIONS']);
-  // pinned to the measured patch release (owner decision D1)
-  for (const nodeVersion of ['v22.18.0', 'v22.17.1', 'v23.0.0']) {
-    assert.throws(() => enumerateLaunchGrants({ execArgv: ['--permission'], nodeVersion }), (x) => x.rule === 'permission-grant-unparseable' && /validated for Node v22\.17\.0 only/.test(x.message), nodeVersion);
+  // pinned to the measured patch releases (owner decision D1)
+  for (const nodeVersion of ['v22.18.0', 'v22.17.1', 'v22.23.5', 'v22.24.1', 'v23.0.0']) {
+    assert.throws(() => enumerateLaunchGrants({ execArgv: ['--permission'], nodeVersion }), (x) => x.rule === 'permission-grant-unparseable' && /validated for Node v22\.24\.0, v22\.17\.0 only/.test(x.message), nodeVersion);
   }
   assert.throws(() => enumerateLaunchGrants({ execArgv: ['--permission', '--allow-fs-read'], nodeVersion: 'v22.17.0' }), (x) => x.rule === 'permission-grant-unparseable');
   assert.throws(() => enumerateLaunchGrants({ execArgv: ['--experimental-default-config-file'], nodeVersion: 'v22.17.0' }), (x) => x.rule === 'permission-grant-unparseable');
@@ -526,6 +530,8 @@ test('H03 unit: NODE_OPTIONS tokenizing, enumeration, version pin and secondary 
   for (const cap of ['child', 'worker', 'wasi', 'addon']) {
     assert.throws(() => validateLaunchConfiguration({ ...base, permission: has({ 'fs.read:/a': 1, 'fs.write:/a': 1, [`${cap}:`]: 1 }) }), (x) => x.rule === 'permission-grant-unexpected', cap);
   }
+  // a sensitive path that could not be resolved (Node 22.24.0, not granted) is probed by its real name
+  assert.throws(() => validateLaunchConfiguration({ ...base, sensitive: ['/', '/home/u\0unresolvable'], permission: has({ 'fs.read:/a': 1, 'fs.write:/a': 1, 'fs.read:/home/u': 1 }) }), (x) => x.rule === 'permission-grant-unexpected' && /"\/home\/u"/.test(x.message));
   // grant ordering for the Node 22.17 defect
   assert.deepEqual(orderReadGrants(['/srv/tc', '/var/u/ws', '/var/u/ev']), { ordered: ['/var/u/ws', '/var/u/ev', '/srv/tc'], safe: true, top_level_directories: 2 });
   assert.equal(orderReadGrants(['/srv/tc', '/srv/x', '/var/u/ws', '/var/u/ev']).safe, false);
@@ -568,8 +574,8 @@ test('H03 R1: an input path must be an existing regular file; directories and mi
       { label: '--policy-file directory with its exact (directory-wide) grant', rule: 'permission-grant-unexpected', flags: withExtra(`--allow-fs-read=${dir}`), args: ['--policy-file', dir] },
       { label: '--system-prompt-file directory with its exact grant', rule: 'permission-grant-unexpected', flags: withExtra(`--allow-fs-read=${dir}`), args: ['--system-prompt-file', dir] },
       { label: '--policy-file directory inside the workspace (no extra grant)', rule: 'permission-grant-unexpected', flags: f.exactNoScript, args: ['--policy-file', inWsDir] },
-      { label: '--policy-file missing path with its grant', rule: 'permission-grant-unexpected', flags: withExtra(`--allow-fs-read=${gone}`), args: ['--policy-file', gone] },
-      { label: '--system-prompt-file missing path, not granted (type unverifiable)', rule: 'permission-grant-missing', flags: f.exactNoScript, args: ['--system-prompt-file', gone] },
+      { label: '--policy-file missing path with its grant', rule: byNode('permission-grant-unexpected', 'permission-grant-unparseable'), flags: withExtra(`--allow-fs-read=${gone}`), args: ['--policy-file', gone] },
+      { label: '--system-prompt-file missing path, not granted (type unverifiable)', rule: byNode('permission-grant-missing', 'permission-grant-unparseable'), flags: f.exactNoScript, args: ['--system-prompt-file', gone] },
       { label: '--policy-file directory via NODE_OPTIONS grant', rule: 'permission-grant-unexpected', flags: f.exactNoScript, nodeOptions: q(`--allow-fs-read=${dir}`), args: ['--policy-file', dir] },
     ];
     for (const c of cases) {

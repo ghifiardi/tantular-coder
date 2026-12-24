@@ -1,0 +1,12 @@
+{
+  "goal": "Flag checkoutBaru sudah aktif untuk semua orang. Hapus flag itu dari seluruh proyek: perilaku yang sekarang tetap sama, dan kode, file, serta import yang hanya dipakai saat flag itu mati ikut dihapus. Flag lain tidak berubah.",
+  "tests": "removing a feature everywhere, and nothing else (goal in Indonesian)",
+  "solution": {
+    "deleted": [
+      "src/checkout/halaman-lama.js",
+      "src/checkout/ongkir-lama.js",
+      "src/checkout/zona-lama.js"
+    ],
+    "answer": "Done."
+  }
+}

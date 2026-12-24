@@ -1,0 +1,8 @@
+{
+  "goal": "People report four problems with src/queue.js: sometimes more jobs run at once than allowed, drain() resolves while a job still waits for its retry, after certain errors the queue stops for good, and a paused queue still starts jobs. Fix the queue so that it keeps every promise in its comment. Change only that file.",
+  "tests": "timing bugs in concurrent code",
+  "solution": {
+    "deleted": [],
+    "answer": "Done."
+  }
+}

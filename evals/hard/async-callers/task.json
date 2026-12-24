@@ -1,0 +1,8 @@
+{
+  "goal": "src/store.js now returns promises, because the data moved to a server. Update the rest of src/ so that everything works again and the comments stay true. The exported functions keep their names and arguments and may return promises. Do not change store.js.",
+  "tests": "a change that spreads through a whole project",
+  "solution": {
+    "deleted": [],
+    "answer": "Done."
+  }
+}

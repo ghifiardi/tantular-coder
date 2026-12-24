@@ -2,7 +2,7 @@
 // is tested on macOS only; elsewhere a pass-through wrapper stands in, which the startup check must refuse.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { makeWorkspace, tempDir, CANARY } from '../helpers/fs.mjs';
@@ -104,6 +104,31 @@ test('tests run by themselves: before the first change, after every answer that 
   }, { ...extra, project: () => ({ notes: null, tests: 'grep -qx 1 v.txt' }) }, files);
 });
 
+test('tests: changes of a pass that stopped halfway are tested by the pass that goes on, even if it changes nothing', async () => {
+  const empty = { response: { content: '', reasoningText: 'hmm', finishReason: 'stop' } };
+  const files = { 'v.txt': '1\n' };
+  const edit = (find, replace) => call('edit_file', { path: 'v.txt', find, replace });
+  const seen = [];
+  const extra = { check: () => true, project: () => ({ notes: null, tests: 'grep -q "[13]" v.txt' }), onTests: (when, r) => seen.push([when, r.exit_code]) };
+  // Stopped after a wrong edit; the next pass only says it is done, gets the failure, and repairs it.
+  await withSession([edit('1', '2'), empty, empty, say('Done.'), edit('2', '3'), say('Fixed.'), say('No mistakes found.')], () => ({ approve: true }), async (s) => {
+    const r = await s.session.run('change it');
+    assert.deepEqual([r.status, r.tests, seen], ['completed', { before: 'pass', after: 'pass' }, [['before', 0], ['after', 1], ['after', 0]]]);
+  }, extra, files);
+  seen.length = 0;
+  await withSession([edit('1', '3'), empty, empty, say('Done.')], () => ({ approve: true }), async (s) => {
+    const r = await s.session.run('change it');
+    assert.deepEqual([r.status, r.tests, seen], ['completed', { before: 'pass', after: 'pass' }, [['before', 0], ['after', 0]]]);
+  }, extra, files);
+  // A task that ends halfway: the next one does not take the old result for its starting point.
+  seen.length = 0;
+  await withSession([edit('1', '2'), empty, empty, edit('2', '4'), say('Done.')], () => ({ approve: true }), async (s) => {
+    assert.equal((await s.session.run('change it')).status, 'failed');
+    assert.deepEqual((await s.session.run('and again')).tests, { before: 'fail', after: 'fail' });
+    assert.deepEqual(seen, [['before', 0], ['before', 1], ['after', 1]]);
+  }, { ...extra, check: () => false }, files);
+});
+
 test('tests: skipped when only the notes changed; old failures are not sent back; a result counts for its own command only', async () => {
   const files = { 'v.txt': '1\n', 'TANTULAR.md': 'old\n' };
   const seen = [];
@@ -202,8 +227,26 @@ test('commands on macOS: the real sandbox starts and holds', { skip: process.pla
       assert.equal(t.exit_code, 0, t.output);
       assert.match((await run(`${node} -e "require('node:net').connect(9, '127.0.0.1').on('error', (e) => console.log(e.code))"`)).output, /EPERM/);
     }
+    // The Node.js from "tantular setup" lies in a closed folder: it runs, and nothing next to it can be read or changed.
+    const own = tempDir('tc-node-');
+    mkdirSync(path.join(own, 'node', 'bin'), { recursive: true });
+    copyFileSync(process.execPath, path.join(own, 'node', 'bin', 'node'));
+    writeFileSync(path.join(own, 'private.txt'), 'other-project');
+    const withNode = (c) => runCommand({ ...w.p, node: path.join(own, 'node') }, `PATH='${path.join(own, 'node', 'bin')}':/usr/bin:/bin; ${c}`, { wrap: macSandbox });
+    const n = await withNode(`node --test; echo x > '${path.join(own, 'node', 'new.txt')}'; cat '${path.join(own, 'private.txt')}' '${elsewhere}' .env; echo end`);
+    assert.match(n.output, /^# pass 1$/m, n.output);
+    assert.match(n.output, /^end$/m);
+    assert.ok(!/hidden-value|other-project/.test(n.output) && !existsSync(path.join(own, 'node', 'new.txt')), n.output);
+    const shut = await run(`cat '${path.join(own, 'node', 'bin', 'node')}' 2>&1 | head -c 300`);
+    assert.match(shut.output, /Operation not permitted\s*$/, 'closed without the parameter');
+    assert.equal(await sandboxProblem({ ...w.p, node: path.join(own, 'node') }, macSandbox), null);
     assert.equal((await run('cat a.txt | tr a-z A-Z')).output, 'HELLO\n');
     assert.equal((await run('cat src/secrets.js')).output, 'ordinary\n', 'a source file with a similar name');
+    // Here-documents, which models use to try things out, run in another shell and in the same sandbox.
+    assert.equal((await run("x='a b'; for i in $x; do echo $i; done; cat <<'E' | tr a-z A-Z\nit's $x\nE\ncat > \"$TMPDIR/new\" <<E\n$x\nE\ncat \"$TMPDIR/new\"")).output, "a\nb\nIT'S $X\na b\n");
+    const doc = await run(`cat <<E\nstart\nE\ncat .env secrets/db.txt '${elsewhere}'; cat > new.txt <<E\nx\nE\necho end`);
+    assert.match(doc.output, /start[\s\S]*end/);
+    assert.ok(!/hidden-value|other-project/.test(doc.output) && !existsSync(path.join(w.root, 'new.txt')), doc.output);
     const bad = await run(`cat .env secrets/db.txt .azure/token .pgpass conf/Service-Account.json SECRETS/DB.TXT; ls secrets; ln secrets/db.txt "$TMPDIR/hard"; ln -s "$PWD/secrets/db.txt" "$TMPDIR/soft"; cat "$TMPDIR/hard" "$TMPDIR/soft"; cp -c .pgpass "$TMPDIR/clone"; cat "$TMPDIR/clone"; cat '${elsewhere}'; ls '${os.homedir()}'; echo x > new.txt; echo x >> a.txt; rm -f a.txt; mkdir -p .git/hooks; open -a Calculator; osascript -e 'tell application "Finder" to activate'; echo end`);
     assert.ok(!/hidden-value|other-project|^db\.txt$/m.test(bad.output), bad.output);
     assert.match(bad.output, /^end$/m); // not necessarily last: errors arrive on another pipe

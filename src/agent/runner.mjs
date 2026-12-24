@@ -55,7 +55,7 @@ export const SANDBOX_PROFILE = `(version 1)
 (allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo") (global-name "com.apple.system.logger"))
 (allow file-read* file-map-executable)
 (deny file-read-data (subpath "/Users") (subpath "/Volumes") (subpath "/private/tmp") (subpath "/private/var/folders") (subpath "/private/var/root") (subpath "/Library/Keychains"))
-(allow file-read-data (subpath (param "WS")))
+(allow file-read-data (subpath (param "WS")) (subpath (param "NODE")))
 (deny file-read-data (subpath (param "OWN")) ${SECRET_PATHS.map((r) => `(regex #"${r}")`).join(' ')})
 (deny file-read-data (subpath (param "SESSION")))
 (allow file-read-data file-write* (subpath (param "SCRATCH")))
@@ -63,13 +63,24 @@ export const SANDBOX_PROFILE = `(version 1)
 (allow file-ioctl (literal "/dev/null") (literal "/dev/tty") (literal "/dev/dtracehelper"))
 `;
 
-/** @typedef {{ workspace: string, dir: string, scratch: string }} Places */
+/**
+ * `node`: the Node.js that "tantular setup" installed for Tantular Coder, or absent. Commands may read it, not change it.
+ * @typedef {{ workspace: string, dir: string, scratch: string, node?: string }} Places
+ */
 /** @typedef {(places: Places, script: string) => { file: string, args: string[] }} Wrap */
+
+/**
+ * The shell for a command. The bash of macOS writes here-documents (<<) to a system folder that the sandbox closes, with no
+ * way to choose another; zsh, reading the command as sh would, puts them where TMPPREFIX says: in the scratch directory.
+ * @param {string} script
+ */
+export const shellFor = (script) => (script.includes('<<') ? ['/bin/zsh', '--emulate', 'sh', '-f', '-c', script] : ['/bin/bash', '--noprofile', '--norc', '-c', script]);
 
 /** @type {Wrap} */
 export const macSandbox = (p, script) => ({
   file: '/usr/bin/sandbox-exec',
-  args: ['-D', `WS=${p.workspace}`, '-D', `OWN=${path.join(p.workspace, '.tantular-coder')}`, '-D', `SESSION=${p.dir}`, '-D', `SCRATCH=${p.scratch}`, '-p', SANDBOX_PROFILE, '/bin/bash', '--noprofile', '--norc', '-c', script],
+  // Without a Node.js of its own, the parameter names the session's directory, which a later rule closes.
+  args: ['-D', `WS=${p.workspace}`, '-D', `NODE=${p.node || p.dir}`, '-D', `OWN=${path.join(p.workspace, '.tantular-coder')}`, '-D', `SESSION=${p.dir}`, '-D', `SCRATCH=${p.scratch}`, '-p', SANDBOX_PROFILE, ...shellFor(script)],
 });
 
 /**
@@ -88,7 +99,7 @@ export function runCommand(places, command, o) {
     let timedOut = false;
     let cancelled = false;
     // Only these variables: tokens in the operator's environment never reach a command.
-    const env = { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: places.scratch, TMPDIR: places.scratch, LANG: process.env.LANG ?? 'en_US.UTF-8', TERM: 'dumb', NO_COLOR: '1', CI: '1', ...o.extraEnv };
+    const env = { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: places.scratch, TMPDIR: places.scratch, TMPPREFIX: path.join(places.scratch, 'zsh'), LANG: process.env.LANG ?? 'en_US.UTF-8', TERM: 'dumb', NO_COLOR: '1', CI: '1', ...o.extraEnv };
     const child = spawn(file, args, { cwd: places.workspace, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
     const killGroup = () => {
       try {
@@ -177,10 +188,10 @@ function put(file, value) {
 
 /**
  * Serve requests until `stopped()`. One command at a time.
- * @param {{ workspace: string, dir: string, wrap?: Wrap, check?: boolean, stopped: () => boolean }} o
+ * @param {{ workspace: string, dir: string, node?: string, wrap?: Wrap, check?: boolean, stopped: () => boolean }} o
  */
 export async function serveCommands(o) {
-  const places = { workspace: o.workspace, dir: o.dir, scratch: path.join(o.dir, 'scratch') };
+  const places = { workspace: o.workspace, dir: o.dir, scratch: path.join(o.dir, 'scratch'), node: o.node };
   mkdirSync(places.scratch, { recursive: true, mode: 0o700 });
   const wrap = o.wrap ?? macSandbox;
   let problem = null;

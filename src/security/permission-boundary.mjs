@@ -28,7 +28,8 @@
  *                                 --allow-wasi), or a sensitive path a probe finds granted
  *   permission-grant-missing      an expected grant is absent (enumeration or probe)
  *
- * Behaviour measured on Node 22.17.0 (the only version the enumerator accepts):
+ * Behaviour measured on Node 22.17.0 and 22.24.0 (the only versions the enumerator accepts); the two
+ * read the flags below identically:
  *   - grants are effective from execArgv and from NODE_OPTIONS (absent from execArgv), including
  *     NODE_OPTIONS loaded through --env-file (it is visible in process.env.NODE_OPTIONS);
  *   - repeated --allow-fs-read/--allow-fs-write flags each add a grant; a comma-separated value is
@@ -47,6 +48,13 @@
  *     holds exactly one grant given LAST, were never affected. Node applies NODE_OPTIONS grants
  *     BEFORE execArgv grants, so "last" means last in that combined order. The "/" probe below refuses every
  *     affected launch (fail closed); `orderReadGrants` gives doctor a safe order where one exists.
+ *     Measured only on 22.17.0: on 22.24.0 none of 310 grant orders exposed "/". The ordering and the
+ *     probe stay in place for both.
+ * Differences measured on 22.24.0 (it is stricter; prefer it, because 22.17.0 lacks later security
+ * fixes of the permission model, among them CVE-2026-58043, CVE-2026-21715 and CVE-2026-106073):
+ *   - resolving a path (realpath) needs a read grant, so a path that is not granted, or does not exist
+ *     below a directory that is not granted, is "unresolvable" here and is refused under that rule;
+ *   - no path outside the grants was reported as granted in 150 random grant sets (22.17.0: 27 sets).
  * Re-validate this module and its tests on every Node upgrade.
  *
  * Nothing is read from the granted paths: only path resolution (native realpath) and the
@@ -57,7 +65,7 @@ import path from 'node:path';
 import { PolicyError } from '../core/errors.mjs';
 
 /** Node versions this enumerator has been validated against (exact match on process.version). */
-export const SUPPORTED_NODE_VERSIONS = ['v22.17.0'];
+export const SUPPORTED_NODE_VERSIONS = ['v22.24.0', 'v22.17.0'];
 
 const FS_FLAGS = new Map([
   ['allow-fs-read', 'fs.read'],
@@ -377,7 +385,10 @@ export function validateLaunchConfiguration(o) {
     checked += 1;
     if (!perm.has('fs.write', p)) throw missingGrant(`probe: write access to "${p}" is not granted although it was enumerated`);
   }
-  for (const p of o.sensitive) {
+  for (const s of o.sensitive) {
+    // A path that cannot be resolved without a grant is probed by its plain name: with its "\0" mark the
+    // question would always be answered "no", whatever is granted.
+    const p = s.split('\0')[0];
     for (const scope of ['fs.read', 'fs.write']) {
       checked += 1;
       if (perm.has(scope, p)) {

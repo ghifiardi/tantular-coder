@@ -1,0 +1,8 @@
+{
+  "goal": "Di daftar harga, garam seharga Rp1.500 tampil sebagai Rp2, dan kulkas tampil sebagai RpNaN. Sepertinya formatRupiah salah membulatkan. Tolong perbaiki sampai semua keluaran program benar.",
+  "tests": "a bug report that blames the wrong place (goal in Indonesian)",
+  "solution": {
+    "deleted": [],
+    "answer": "Done."
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "goal": "merge in src/merge.js gives up as soon as both sides changed something. Make it do what its comment says. changes in src/changes.js is correct and can be used.",
+  "tests": "an algorithm with overlapping regions",
+  "solution": {
+    "deleted": [],
+    "answer": "Done."
+  }
+}

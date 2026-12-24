@@ -1,0 +1,9 @@
+{
+  "goal": "Modul kasir sering selisih beberapa rupiah. Perbaiki semua modul di folder kasir/ supaya sesuai persis dengan docs/aturan.md. Nama fungsi dan parameternya tetap sama. Python 3.9 atau lebih baru, hanya pustaka standar.",
+  "tests": "exact money and rounding (goal in Indonesian)",
+  "needs": "python3",
+  "solution": {
+    "deleted": [],
+    "answer": "Done."
+  }
+}

@@ -1,10 +1,88 @@
 # Tantular Coder
 
-Tantular Coder is an **experimental**, local-first, security-first agentic software-engineering
-engine. In the published prerelease [`v0.2.0-alpha.1`](https://github.com/ghifiardi/tantular-coder/releases/tag/v0.2.0-alpha.1)
-(package version `0.2.0-alpha.1`, tagged at `3be69d4`; the preceding prerelease is `v0.1.0-alpha`), a
-language model can *read* a repository through a small set of authorized tools. It then produces an analysis, a schema-validated
-implementation plan, or patch **proposals** for human review.
+Tantular Coder is a coding agent for your terminal. You describe a change in plain language; it reads your project,
+edits the files and runs your tests. It asks before every change and every command. It can work with a model that runs on
+your own computer, so your code does not have to leave it.
+
+> **Status: alpha.** Experimental and not ready for important work without review. Commit your work before you start, and
+> read every change. The agent has been used on real projects by its author only, and nobody outside the project has
+> reviewed its security.
+
+## Install (macOS)
+
+You need a Mac, `git` and [Ollama](https://ollama.com/download).
+
+```sh
+git clone https://github.com/ghifiardi/tantular-coder.git
+cd tantular-coder
+sudo mkdir -p /usr/local/bin && sudo ln -s "$PWD/bin/tantular" /usr/local/bin/tantular
+tantular setup
+```
+
+`tantular setup` checks your computer, offers to download the right Node.js for Tantular Coder alone, suggests a model that
+fits your memory, and asks before each download. The larger model is about 11 GB, the smaller one about 4 GB.
+
+## Use
+
+```sh
+tantular ~/my-project
+```
+
+Then type what you want, for example:
+
+- `Explain how the login works.`
+- `The date in the report is one day off. Find out why and fix it.`
+- `Rename getUser to findUser everywhere and run the tests.`
+
+Answer `y` or `n` to each change, or type what to do instead. `/undo` takes back the last change and `/quit` leaves. All
+commands and options are in the [guide](docs/guides/agent.md).
+
+## Choosing a model
+
+| Model | Where it runs | 12 easy tasks | 12 hard tasks |
+|---|---|---|---|
+| Tantular (9B) | your computer | 11 | not measured |
+| Qwen3.8 27B | your own server | 12 | 6 |
+| Gemini Helium | Google, billed | 11 | 12 |
+
+Measured in December 2026 with the tasks in [`evals/`](evals/README.md), one run each, so a difference of one or two tasks can
+be chance. Tantular's one failure was a fault in the check, which has since been corrected. Three earlier hard runs of
+Qwen3.8, with older versions of the agent, passed 3, 4 and 3. On a laptop the local model is slow: its 12 easy tasks took
+52 minutes. Tantular is Qwen 3.5 with its own instructions, not a newly trained model.
+
+- **Your computer** (`tantular setup`): your code stays there. Good for small, clear tasks.
+- **Your own server** (`tantular --setup-hosted`, then `--hosted`): Ollama or any server with an OpenAI-compatible API.
+- **Gemini Helium** (`--helium --vertex-project <id>`): the best results so far. Your code goes to Google, and you pay per use.
+
+With a remote model, the agent asks before it sends any code.
+
+## What protects you
+
+- **Nothing happens without your yes.** You see each change as a diff and each command before it runs. `/auto` turns off the
+  questions for ordinary edits only.
+- **It stays in one folder.** The agent can change only the project you chose. Besides that it reads only its own program files and
+  keeps its log. It does not open `.env` files, keys and other files on its secret list.
+- **Commands run in a sandbox** without network access. They cannot change your files.
+- **A second look.** When a change is done, the agent checks it again with a fresh context.
+- **A log you can verify.** Each session keeps a record under `~/.tantular-coder/` that shows later editing.
+
+These limits are enforced by the program, not by asking the model nicely, but they are not a guarantee: see the
+[security model](docs/SECURITY-MODEL.md) for what is and is not covered. Model output can be wrong in ways that look right.
+
+## Limits
+
+- Running commands and tests works only on macOS. Windows is not supported; on Linux the agent can only edit.
+- It needs Node.js 22.24.0 or 22.17.0 exactly, because its confinement is verified for those versions.
+- There is no app and no editor extension, only the terminal.
+
+---
+
+# The read-only commands
+
+The repository also contains `tantular-coder`, the older and stricter part: a language model can *read* a repository through a
+small set of authorized tools and produces an analysis, a schema-validated implementation plan, or patch **proposals** for
+human review. It never changes your files. This is what the published prereleases
+[`v0.2.0-alpha.1`](https://github.com/ghifiardi/tantular-coder/releases/tag/v0.2.0-alpha.1) and `v0.1.0-alpha` contain.
 
 > **Status: alpha research baseline. Not production-ready.** It has been validated offline with
 > scripted mock models, plus two limited, owner-authorized live exercises: one minimal local smoke
@@ -12,11 +90,11 @@ implementation plan, or patch **proposals** for human review.
 > through a Bifrost gateway (see [below](#zaya-through-a-bifrost-gateway)). Neither measures
 > reliability.
 
-**Milestones in this prerelease.** Phase 1B milestones H01–H04 are accepted: each passed independent
+**Milestones in `v0.2.0-alpha.1`.** Phase 1B milestones H01–H04 are accepted: each passed independent
 review and was merged. Acceptance of a milestone is not closure of the related threat. The
 permission-grant, evidence-location and path-identity threats (T24–T26) and secret leakage (T5) stay
 **partial**, with the limitations listed in [`docs/SECURITY-MODEL.md`](docs/SECURITY-MODEL.md) §4b
-and §5. H05 and later milestones are not part of this prerelease.
+and §5. H05 and later milestones are not part of that prerelease.
 
 ## What it does and does not do
 
@@ -27,18 +105,6 @@ and §5. H05 and later milestones are not part of this prerelease.
   install packages or send repository content to remote inference without explicit, scoped consent.
 - **Zero dependencies:** Node.js 22.17+ built-ins only. Node.js, its runtime libraries and the
   operating system remain trusted dependencies.
-
-## Coding agent (experimental)
-
-`bin/tantular` starts an interactive agent that **edits files**, with your approval, using a local
-Tantular model or Gemini Helium. It is a separate program: the `tantular-coder` commands stay
-read-only. On macOS it can also run commands such as your tests: you approve each one, and it runs in a
-sandbox without network access that cannot change your files. It can follow project notes, run your tests
-after every change, and score a model on a small set of coding tasks. See [`docs/guides/agent.md`](docs/guides/agent.md).
-
-```sh
-bin/tantular <folder>
-```
 
 ## Quick start (offline, mock provider)
 
@@ -80,7 +146,7 @@ aliased grants, missing grants, and `--allow-child-process`, `--allow-worker`, `
 `--allow-wasi` are refused with rule IDs (`permission-grant-unexpected`,
 `permission-grant-unparseable`, `permission-grant-missing`). An explicit evidence directory must
 therefore exist before a confined run. This validates the launch configuration and selected
-`process.permission.has()` probes on Node 22.17.0 only; it does not enumerate the complete effective
+`process.permission.has()` probes on Node 22.24.0 and 22.17.0 only; it does not enumerate the complete effective
 runtime permissions. Use the command `doctor` prints; see
 [`docs/SECURITY-MODEL.md`](docs/SECURITY-MODEL.md) §3 for the Node 22.17 grant-order defect.
 
@@ -214,8 +280,8 @@ was a string; it is not a reliability measurement. See
 ## Google Gemini Helium on Vertex AI (optional)
 
 An optional provider, `vertex-ai`, talks to Google's native `generateContent` API for the model
-`gemini-helium`. It is **remote and billed**, and it is **not live-verified**: it was built from the
-published API shape and tested only against offline loopback fixtures. The default provider is
+`gemini-helium`. It is **remote and billed**, and with these commands it is **not live-verified**: they
+were tested only against offline loopback fixtures. (The coding agent has been used live with Gemini Helium.) The default provider is
 unchanged (local Ollama), and nothing falls back to Vertex AI. The full procedure, with cost and
 privacy cautions and limitations, is in [`docs/guides/gemini-helium.md`](docs/guides/gemini-helium.md).
 

@@ -1,0 +1,9 @@
+{
+  "goal": "distinct_addresses in logins.py is correct but takes hours for a real day with 200000 logins. Make it finish in a few seconds, with exactly the same results. Python 3.9 or newer, standard library only.",
+  "tests": "speed without changing the result",
+  "needs": "python3",
+  "solution": {
+    "deleted": [],
+    "answer": "Done."
+  }
+}
