@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { load, changed } from './helpers.mjs';
+import { load, touched } from './helpers.mjs';
 const { merge } = await load('src/merge.js');
 const L = (s) => (s ? s.split(' ') : []);
 const run = (base, ours, theirs) => { const a = [L(base), L(ours), L(theirs)]; const copy = structuredClone(a); const r = merge(...a); assert.deepEqual(a, copy, 'inputs changed'); return [r.lines.join(' '), r.conflicts]; };
@@ -38,4 +38,4 @@ test('connected through a chain, and equal parts', () => {
   same(['a b c d e f', 'a X c d e F', 'a X c D e f'], 'a X c D e F', 0);
   same(['a b c d e', 'a N b c d e', 'a N b c D e'], 'a N b c D e', 0);
 });
-test('only merge changed', () => assert.deepEqual(changed(), ['src/merge.js']));
+test('only merge changed', () => assert.deepEqual(touched(), ['src/merge.js']));

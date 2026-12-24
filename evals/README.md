@@ -19,5 +19,5 @@ the check can be passed (`test/integration/evals.test.mjs`). The model works on 
 
 Read the score with care: a set has 12 tasks, and one run each. A difference of one or two tasks between models can be
 chance. Every rule that a check tests is written in the goal or the task's files, but the checks are strict: one
-missed case fails the task. The sets do not measure security, user interfaces or projects with thousands of files. Do not
+missed case fails the task. A test file that the model leaves behind fails a task only if the goal forbids other changes. The sets do not measure security, user interfaces or projects with thousands of files. Do not
 use these tasks to train a model that you want to score with them.

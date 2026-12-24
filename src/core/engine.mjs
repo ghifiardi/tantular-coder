@@ -78,6 +78,9 @@ export function providerRequestBytes(provider, req) {
 }
 
 const CUT_OFF_HINT = 'Your last reply was cut off before it was complete. Think only briefly this time, then act. Write a large file in several smaller edits.';
+const EMPTY_HINT = 'Your last reply was empty. Continue: make the next tool call, or give your final answer if every requested change is made.';
+/** At temperature 0 a model would give an agent the same bad reply again. */
+const AGENT_RETRY_TEMPERATURE = 0.6;
 
 /**
  * What the interactive agent (src/agent/) supplies. The read-only commands never set it, and mode
@@ -272,9 +275,9 @@ export async function runTask(opts) {
       let lastState = null;
       for (let attempt = 0; attempt <= opts.budgets.max_retries_per_step && !outcome; attempt += 1) {
         const decided = decideReasoning({ requested: opts.reasoning ?? 'auto', capabilities, baseMaxOutputTokens: defaults.maxOutputTokens ?? 1024, lastState, attempt });
-        // An agent asked the same thing again would think as long again, so it is told what went wrong. Only this request carries the hint.
-        const cutOff = agent && lastState !== null && lastState !== STATES.EMPTY_RESPONSE;
-        const sent = cutOff ? [...messages, /** @type {const} */ ({ role: 'user', content: CUT_OFF_HINT })] : messages;
+        // An agent asked the same thing again would do the same again, so it is told what went wrong. Only this request carries the hint.
+        const again = Boolean(agent) && lastState !== null;
+        const sent = again ? [...messages, /** @type {const} */ ({ role: 'user', content: lastState === STATES.EMPTY_RESPONSE ? EMPTY_HINT : CUT_OFF_HINT })] : messages;
         const decision = agent ? { ...decided, maxOutputTokens: agent.outputTokens(sent) } : decided;
         const remainingMs = opts.budgets.timeout_seconds * 1000 - (performance.now() - started);
         /** @type {import('../providers/provider.mjs').ChatRequest} */
@@ -283,7 +286,7 @@ export async function runTask(opts) {
           messages: sent,
           tools,
           reasoning: { mode: decision.mode },
-          sampling: { temperature: defaults.temperature ?? 0, ...(capabilities.seed ? { seed: defaults.seed ?? 42 } : {}) },
+          sampling: { temperature: again ? Math.max(AGENT_RETRY_TEMPERATURE, defaults.temperature ?? 0) : defaults.temperature ?? 0, ...(capabilities.seed ? { seed: defaults.seed ?? 42 } : {}) },
           limits: { maxOutputTokens: decision.maxOutputTokens, contextTokens: defaults.contextTokens ?? 8192, timeoutMs: Math.max(1, Math.floor(Math.min(opts.requestTimeoutMs ?? PER_REQUEST_TIMEOUT_MS, remainingMs))) },
           residency: { keepAlive: defaults.keepAlive ?? null },
         };

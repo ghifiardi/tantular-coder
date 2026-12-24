@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { load, changed } from './helpers.mjs';
+import { load, touched } from './helpers.mjs';
 const { Queue } = await load('src/queue.js');
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const deferred = () => { const d = {}; d.promise = new Promise((a, b) => { d.resolve = a; d.reject = b; }); return d; };
@@ -85,5 +85,5 @@ test('drain', async () => {
   o.add(() => Promise.reject(new Error('last'))).catch(() => {}); await o.drain();
   await wait(5);
   assert.deepEqual(lost, []);
-  assert.deepEqual(changed(), ['src/queue.js']);
+  assert.deepEqual(touched(), ['src/queue.js']);
 });

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { py, changed } from './helpers.mjs';
+import { py, touched } from './helpers.mjs';
 test('same results as the slow version', () => {
   assert.equal(py(`
 import json, random
@@ -31,5 +31,5 @@ for users, span in ((2000, 86400), (1, 600), (1, 1)):
     t = time.time(); r = distinct_addresses(logins); assert len(r) == 200000; out.append(time.time() - t)
 print(json.dumps(out))`, null, 90_000);
   for (const s of [a, b, c]) assert.ok(s < 15, `took ${s} s`);
-  assert.deepEqual(changed(), ['logins.py']);
+  assert.deepEqual(touched(), ['logins.py']);
 });

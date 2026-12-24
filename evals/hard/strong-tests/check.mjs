@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { now, orig, changed } from './helpers.mjs';
+import { now, orig, touched } from './helpers.mjs';
 function passes(source) {
   const dir = mkdtempSync(path.join(tmpdir(), 'blocks-'));
   mkdirSync(path.join(dir, 'checks'));
@@ -16,7 +16,7 @@ function passes(source) {
   return spawnSync(process.execPath, ['--test', 'checks/blocks.mjs'], { cwd: dir, env, timeout: 20_000 }).status === 0;
 }
 test('correct versions are accepted', () => {
-  assert.deepEqual(changed(), ['checks/blocks.mjs']);
+  assert.deepEqual(touched(), []);
   assert.equal(passes(orig('blocks.js')), true, 'fails on the original');
   // Another correct version: other method, other message.
   assert.equal(passes(`export function join(blocks) {

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { py, changed } from './helpers.mjs';
+import { py, touched } from './helpers.mjs';
 const run = (cases) => py(`
 import json, sys
 from reader import Reader
@@ -39,5 +39,5 @@ import json
 from reader import Reader
 r = Reader()
 print(json.dumps([r.feed("a,b\\nc"), r.feed(',"d\\n'), r.feed('e"\\n'), r.close()]))`), [[['a', 'b']], [], [['c', 'd\ne']], []]);
-  assert.deepEqual(changed(), ['reader.py']);
+  assert.deepEqual(touched(), ['reader.py']);
 });

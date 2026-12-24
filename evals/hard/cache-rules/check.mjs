@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { load, changed } from './helpers.mjs';
+import { load, touched } from './helpers.mjs';
 const { Cache } = await load('src/cache.js');
 const { createLookup } = await load('src/lookup.js');
 const tick = () => new Promise((r) => setImmediate(r));
@@ -104,5 +104,5 @@ test('lookup still works, and only the cache changed', async () => {
   l.forget(2);
   await l.find(2);
   assert.equal(n, 2);
-  assert.deepEqual(changed(), ['src/cache.js']);
+  assert.deepEqual(touched(), ['src/cache.js']);
 });

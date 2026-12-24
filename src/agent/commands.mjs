@@ -73,7 +73,7 @@ export const runCommandTool = {
     type: 'object',
     additionalProperties: false,
     required: ['command'],
-    properties: { command: { type: 'string', minLength: 1, maxLength: 2000 } },
+    properties: { command: { type: 'string', minLength: 1, maxLength: 8000 } },
   },
   authorize: (args, /** @type {any} */ ctx) => {
     if (args.command.includes('\0') || !args.command.trim()) throw new TantularError('COMMAND_INVALID', 'not a command');

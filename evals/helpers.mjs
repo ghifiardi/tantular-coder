@@ -26,6 +26,9 @@ export function changed() {
   return [...new Set([...a, ...b])].filter((f) => !a.includes(f) || !b.includes(f) || now(f) !== orig(f)).sort();
 }
 
+/** The same without added files: a test file that the model leaves behind is no mistake where the goal does not forbid it. */
+export const touched = () => changed().filter((f) => existsSync(path.join(HERE, 'orig', f)));
+
 /** Run Python code in the model's folder. It gets `input` as JSON in sys.argv[1] and prints JSON. */
 export function py(code, input = null, timeout = 60_000) {
   const r = spawnSync('python3', ['-c', code, JSON.stringify(input)], { cwd: WORK, encoding: 'utf8', timeout: Math.min(timeout, Number(process.env.EVAL_TIMEOUT_MS ?? timeout)), env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1', PYTHONPATH: WORK } });
