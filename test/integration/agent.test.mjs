@@ -21,6 +21,7 @@ import { createClock } from '../../src/core/clock.mjs';
 import { MockProvider } from '../../src/providers/mock.mjs';
 import { VertexAIProvider } from '../../src/providers/vertex-ai.mjs';
 import { loadProfiles } from '../../src/providers/registry.mjs';
+import { ProjectApprovals, readNotes, testCommandIn } from '../../src/agent/project.mjs';
 import { parseTextCalls, withTextCalls } from '../../src/agent/text-calls.mjs';
 import { createHostedProvider } from '../../src/agent/hosted.mjs';
 import { startServer, sendJson } from '../helpers/server.mjs';
@@ -259,7 +260,7 @@ test('agent: old tool results are dropped to fit the context, the newest is kept
   assert.equal(messages.length, 7);
 });
 
-test('agent: in a terminal, text typed while nothing is asked is reported, never run later or taken as an answer', async () => {
+test('agent: in a terminal, pasted lines are one message; text typed while nothing is asked is reported, never run later', async () => {
   for (const isTTY of [true, false]) {
     const stdin = Object.assign(new PassThrough(), { isTTY });
     const input = new Input(stdin, new PassThrough());
@@ -268,10 +269,23 @@ test('agent: in a terminal, text typed while nothing is asked is reported, never
     try {
       const first = input.ask('> ');
       stdin.write('one\ntwo\n');
-      assert.equal(await first, 'one');
+      assert.equal(await first, isTTY ? 'one\ntwo' : 'one');
+      if (isTTY) {
+        stdin.write('late\n');
+        await new Promise((r) => setTimeout(r, 20));
+      }
       const second = input.ask('Apply? ');
       stdin.write('three\n');
-      assert.deepEqual([await second, extra], isTTY ? ['three', ['two']] : ['two', []]);
+      assert.deepEqual([await second, extra], isTTY ? ['three', ['late']] : ['two', []]);
+      if (!isTTY) continue;
+      // Without a final line break the last line waits for Enter, however long that takes.
+      let sent = false;
+      const third = input.ask('> ').finally(() => (sent = true));
+      stdin.write('1. a\n2. b\n3. c');
+      await new Promise((r) => setTimeout(r, 250));
+      assert.equal(sent, false);
+      stdin.write('\n');
+      assert.equal(await third, '1. a\n2. b\n3. c');
     } finally {
       input.rl.close();
     }
@@ -404,4 +418,59 @@ test('agent: tool calls a server returns as text are read as calls, and still ne
   assert.deepEqual(parseTextCalls(`${json}\n${json}`, []).calls, Array(2).fill({ name: 'read_file', argumentsRaw: '{"path":"a"}' }));
   assert.deepEqual(parseTextCalls('<function=repo_summary>\n</function>', []).calls, [{ name: 'repo_summary', argumentsRaw: '{}' }]);
   for (const answer of ['plain answer', `The format is:\n${json}\nas shown above.`, 'Use `<function=x>` here.', '<function=read_file>\n<parameter=path>\ncut off']) assert.equal(parseTextCalls(answer, []), null, answer);
+});
+
+test('agent: files are moved and deleted with approval, and undo restores them; conflicts and links are refused', async () => {
+  const s = setup({ scripts: [[call('move_file', { from: 'src/math.js', to: 'lib/deep/sum.js' }), call('delete_file', { path: 'README.md' }), say('Done.')]] });
+  try {
+    chmodSync(path.join(s.root, 'README.md'), 0o600);
+    const r = await s.session.run('tidy');
+    assert.equal(r.status, 'completed', r.reason);
+    assert.deepEqual(s.asked.map((c) => [c.kind, c.rel, c.to]), [['move', 'src/math.js', 'lib/deep/sum.js'], ['delete', 'README.md', undefined]]);
+    assert.match(s.asked[1].diff, /^-# demo$/m);
+    assert.deepEqual([existsSync(path.join(s.root, 'src/math.js')), existsSync(path.join(s.root, 'README.md')), s.read('lib/deep/sum.js')], [false, false, FILES['src/math.js']]);
+    s.session.undo();
+    assert.equal(s.read('README.md'), '# demo\n');
+    assert.equal(statSync(path.join(s.root, 'README.md')).mode & 0o777, 0o600);
+    writeFileSync(path.join(s.root, 'src/math.js'), 'mine\n');
+    assert.throws(() => s.session.undo(), rule('EDIT_INVALID'), 'the old place is taken');
+    assert.equal(s.read('src/math.js'), 'mine\n');
+
+    const ctx = ctxOf(s);
+    symlinkSync(tempDir('tc-agent-out-'), path.join(s.root, 'link'));
+    const move = (from, to) => planChange('move_file', { from, to }, ctx);
+    for (const [from, to, why] of [['src/math.js', 'README.md', 'EDIT_INVALID'], ['src/math.js', '../x.js', 'path-traversal'], ['src/math.js', 'link/x.js', 'symlink-denied'], ['src/math.js', '.git/hooks/x', 'denied-directory:.git'], ['src', 'lib2', 'not-a-file'], ['link', 'x', 'symlink-denied']]) assert.throws(() => move(from, to), rule(why), `${from} ${to}`);
+    const c = move('src/math.js', 'src/new.js');
+    writeFileSync(path.join(s.root, 'src/math.js'), 'changed while deciding\n');
+    assert.throws(() => applyChange(ctx, c), rule('EDIT_CONFLICT'));
+    assert.throws(() => planChange('delete_file', { path: 'src' }, ctx), rule('not-a-file'));
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('agent: project notes count only once approved, approvals belong to one project and one content', () => {
+  assert.equal(testCommandIn('# x\n- **Test command:** `npm test`\n'), 'npm test');
+  assert.equal(testCommandIn('Test command: `node --test`'), 'node --test');
+  assert.equal(testCommandIn('The test command is npm test'), null);
+  assert.deepEqual(reviewFlags('TANTULAR.md'), ['auto-run-config'], 'never applied by /auto');
+  const s = setup();
+  try {
+    assert.equal(readNotes(s.workspace), null);
+    writeFileSync(path.join(s.root, 'TANTULAR.md'), 'x'.repeat(8001));
+    assert.match(readNotes(s.workspace).problem, /larger than/);
+    writeFileSync(path.join(s.root, 'TANTULAR.md'), 'Use tabs.\n');
+    const n = readNotes(s.workspace);
+    const dir = tempDir('tc-approve-');
+    const a = new ProjectApprovals(dir, s.root);
+    assert.deepEqual(a.mine, {});
+    a.set({ notes: n.sha, test: 'npm test' });
+    const next = tempDir('tc-approve-');
+    writeFileSync(path.join(next, 'approvals-in.json'), readFileSync(path.join(dir, 'approvals.json')));
+    assert.deepEqual([new ProjectApprovals(next, s.root).mine.test, new ProjectApprovals(next, '/other').mine, new ProjectApprovals(next, '__proto__').mine], ['npm test', {}, {}]);
+    writeFileSync(path.join(next, 'approvals-in.json'), '{broken');
+    assert.deepEqual(new ProjectApprovals(next, s.root).mine, {});
+  } finally {
+    s.cleanup();
+  }
 });

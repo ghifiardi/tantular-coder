@@ -1,6 +1,8 @@
 # Coding agent (`bin/tantular`)
 
-**Status:** experimental. Tested offline with scripted models only; no live model has been measured.
+**Status:** experimental. Used on small real tasks with a local model and with the owner's own server. The
+automated tests use scripted models only, and Helium has not been tried live with the agent. Measure a model
+with the [coding tasks](#measuring-a-model) before you rely on it.
 
 An interactive session that reads a repository and edits it with your approval. The `tantular-coder`
 commands (`analyze`, `plan`, `propose`) are unchanged and stay read-only.
@@ -20,9 +22,35 @@ Requires Node v22.17.0 exactly (the version the permission validator supports; s
 choose a binary), and Ollama for local models. To call it from anywhere, link it into a directory on
 your `PATH`, for example `ln -s "$PWD/bin/tantular" /usr/local/bin/tantular`.
 
-Each edit is shown as a diff: answer `y`, `n`, or type what to do instead. `/undo` reverts the last
+The agent can edit, create, move and delete files. Each change is shown as a diff: answer `y`, `n`, or type what to do instead. `/undo` reverts the last
 change, `/auto` stops asking for ordinary edits, `/ask` turns that off, and Ctrl-C stops the current
-task. `/quit` leaves at any time, even while it works. Other text typed while it works is ignored.
+task. A task may have several lines if you paste them together; press Enter if the last line is still
+waiting. Enter `/` commands one at a time. `/quit` leaves at any time, even while it works. Other text typed while it works is ignored.
+
+## Project notes (`TANTULAR.md`)
+
+A file named `TANTULAR.md` in the project's main folder tells the model what it should know in every task:
+what the project is, where things are, which rules to follow. `/init` lets the model write a first version for
+you to check. Keep it short; files over 8000 bytes are not used.
+
+The notes are used only after you approve them, and again after every change, because anyone who can change
+that file could otherwise steer the model. They cannot switch off approvals or the sandbox.
+
+## Tests after every change (macOS)
+
+Put a line like this in `TANTULAR.md`, or type `/test npm test` in a session:
+
+```
+Test command: `npm test`
+```
+
+You approve the command once per project. From then on the agent runs it before its first change and again
+when it says it is done. If tests that passed before now fail, the output goes back to the model, up to three
+times. If they already failed before, you are told and the model is not asked to repair them; for that, type
+`fix the failing tests`. Changes to `TANTULAR.md` alone do not run the tests. Every repair is still shown to you for approval. `/test` runs the
+tests now and `/test off` stops the automatic runs. The sandbox limits below apply to the tests too.
+
+Approvals are remembered in the newest session folder and carried to the next session.
 
 ## Running commands (macOS)
 
@@ -56,6 +84,17 @@ The server must allow the context the agent uses (32768 tokens; lower it with `-
 OpenAI-compatible server the agent cannot set this, and some silently cut longer requests. If the model
 thinks at length before answering, try `--reasoning off`.
 
+## Measuring a model
+
+```sh
+bin/tantular --eval              # local model
+bin/tantular --eval --hosted     # your own server
+```
+
+This runs the 12 small JavaScript tasks in [`evals/`](../../evals/README.md) on throwaway copies, without
+asking for each edit, and prints a score. It needs macOS, because a hidden check runs each result in the
+sandbox. One run is a rough indication: a difference of one or two tasks can be chance.
+
 ## What is enforced
 
 - **Confinement.** The launcher starts Node with its permission model. The process may read its own
@@ -64,7 +103,7 @@ thinks at length before answering, try `--reasoning off`.
 - **Approval** is bound to the exact file, original content and new content, and is used once. If the
   file changes while you decide, nothing is written.
 - **Always asked, even with `/auto`:** CI files, dependency manifests, build scripts, agent and editor
-  configuration, security-related paths and governance files.
+  configuration, `TANTULAR.md`, security-related paths and governance files, and every move or delete.
 - **Never accessible:** `.git`, secret files, git-ignored files, symbolic and hard links, anything
   outside the folder.
 - **Its own installation.** The agent will not edit the copy of Tantular Coder it runs from. Use a
@@ -81,7 +120,8 @@ read, 4096 output tokens per reply. These are higher than the read-only commands
 - Commands run only on macOS, within the limits above. `sandbox-exec` is deprecated by Apple but still
   part of macOS; if it disappears, commands turn themselves off.
 - If the model repeats the same read four times in a row, the task stops.
-- It cannot delete, rename or move files.
+- It moves and deletes single files, not folders, and never overwrites a file by moving.
+- Passing tests show only what the tests cover. Read the diffs.
 - A single edit or new file is limited to about 20 KB.
 - `/undo` covers the current session only. Commit before you start.
 - A later task sees a short digest of earlier ones, not the full conversation.

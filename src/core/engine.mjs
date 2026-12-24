@@ -87,6 +87,7 @@ export function providerRequestBytes(provider, req) {
  *   toolContext: Record<string, unknown>, sessionContext?: string, maxInvalidToolRepairs?: number,
  *   beforeToolCall: (call: any, toolCtx: any, step: number) => Promise<{ message: string, rule: string, end?: string } | null>,
  *   afterToolCall?: (call: any, toolCtx: any, step: number, result: import('../security/policy/authorizer.mjs').ToolResult) => Promise<string | null>,
+ *   onAnswer?: (step: number) => Promise<string | null>, a message sends the model back to work, null accepts its answer
  *   compactMessages: (messages: import('../providers/provider.mjs').Message[]) => number,
  * }} AgentExtension
  */
@@ -387,6 +388,12 @@ export async function runTask(opts) {
         if (c.state === STATES.FINAL_CANDIDATE) {
           const verdict = verify(opts.mode, c.content, proposals);
           evidence.record('task.verification', { step, mode: opts.mode, ok: verdict.ok, errors: verdict.ok ? [] : verdict.errors });
+          const more = verdict.ok && agent?.onAnswer ? await agent.onAnswer(step) : null;
+          if (more !== null) {
+            messages.push({ role: 'assistant', content: c.content });
+            messages.push({ role: 'user', content: more });
+            break;
+          }
           if (verdict.ok) {
             finish('completed', 'verified', { state: c.state, result: verdict.result });
             break;

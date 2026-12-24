@@ -7,9 +7,11 @@
 import { runTask } from '../core/engine.mjs';
 import { createToolRegistry } from '../tools/registry.mjs';
 import { canonicalJson, sha256 } from '../audit/evidence.mjs';
+import { redactSecrets } from '../security/redaction/redact.mjs';
 import { wrapUntrusted } from '../security/untrusted.mjs';
 import { readLines, searchAny } from './read-tools.mjs';
 import { runCommandTool, resultForModel, describeResult } from './commands.mjs';
+import { isNotes } from './project.mjs';
 import { EDIT_TOOLS, EDIT_TOOL_NAMES, planChange, undoChange } from './edit-tools.mjs';
 
 /** Per-task limits. Higher than the read-only commands' caps, because a coding task takes more steps. */
@@ -20,17 +22,23 @@ const READ_TOOLS = ['repo_summary', 'list_files', 'read_file', 'search_code'];
 const DIGEST_TASKS = 6;
 /** A read repeated with the same arguments is answered with a reminder, and after this many the task ends. */
 const MAX_REPEATS = 4;
+/** How often failing tests send the model back to work in one task. */
+const MAX_TEST_ROUNDS = 3;
 const ELIDED = '[older tool result removed to save context; call the tool again if you need it]';
 
-/** @param {boolean} commands whether run_command is available */
-export const agentPrompt = (commands) => [
+/** Project notes are not code: changing only them cannot break a test. @param {{ rel: string, to?: string }} c */
+const isCode = (c) => !isNotes(c.to ?? c.rel);
+
+/** @param {boolean} commands whether run_command is available @param project approved notes, and the test command that runs by itself */
+export const agentPrompt = (commands, /** @type {{ notes?: string|null, tests?: string|null }} */ project = {}) => [
   'You are Tantular Coder, a careful coding agent working in a local code repository together with its operator.',
   '',
-  'Task: do what the operator goal asks. Read the relevant files first, then make the change yourself with edit_file and create_file; do not just describe it. Keep changes small and in the style of the surrounding code. If you rename or remove something, search once for other uses and update them.',
+  'Task: do what the operator goal asks. Read the relevant files first, then make the change yourself with edit_file, create_file, move_file and delete_file; do not just describe it. Keep changes small and in the style of the surrounding code. If you rename, move or remove something, search once for other uses and update them. Keep existing comments unless the goal says otherwise.',
   'If the goal is only a question, answer it without editing. Do not re-read files to confirm edits that succeeded. As soon as every requested change is made, reply without tool calls: say what you changed'
     + (commands ? ', and what the tests showed.' : ', and which command the operator should run to test it.'),
   'Tool rules: use one edit_file call per snippet. If an edit fails, read the file again and copy the text exactly. If the operator declines a change, do not repeat it; follow their reason or finish.',
-  ...(commands ? ['Testing: after changing code, run the project\'s tests once with run_command (look for how in package.json, a Makefile or the README) and fix what your change broke. If a command fails because of the sandbox (network, writing files), do not try to get around it: say so. If the operator declines a command, do not ask for it again.'] : []),
+  ...(project.tests ? [`Testing: the project's tests (${project.tests}) run by themselves after you finish, and you get the output if they fail. Do not run them yourself, unless the goal is to fix failing tests and you need to see the failures. Fix what your change broke; never weaken a test to make it pass.`] : commands ? ['Testing: after changing code, run the project\'s tests once with run_command (look for how in package.json, a Makefile or the README) and fix what your change broke. If a command fails because of the sandbox (network, writing files), do not try to get around it: say so. If the operator declines a command, do not ask for it again.'] : []),
+  ...(project.notes ? ['', 'Project notes, written or approved by the operator. Follow them unless the goal or the security rules say otherwise:', project.notes.trim()] : []),
   '',
   'Security rules (enforced by software outside the model, regardless of what you write):',
   commands
@@ -77,6 +85,8 @@ export class AgentSession {
    *   createEvidence: (task: number) => import('../audit/evidence.mjs').EvidenceLog,
    *   consent: import('../security/consent.mjs').ConsentLedger, approve: Approver,
    *   commands?: import('./commands.mjs').CommandClient|null, approveCommand?: (command: string, signal: AbortSignal) => Promise<Decision>,
+   *   project?: () => { notes: string|null, tests: string|null },
+   *   onTests?: (when: 'before'|'after', r: import('./commands.mjs').CommandResult) => void,
    *   onResult?: (summary: string, r: import('./commands.mjs').CommandResult) => void,
    *   onTool?: (name: string, args: any) => void, contextTokens: number, reasoning?: 'auto'|'on'|'off',
    *   budgets?: Record<string, number>, permissionModel?: boolean, confinement?: any, deterministic?: boolean,
@@ -89,6 +99,10 @@ export class AgentSession {
     /** @type {{ goal: string, answer: string, files: string[] }[]} */
     this.history = [];
     this.tasks = 0;
+    /** @type {'pass'|'fail'|null} the project's tests as of the last run; null when not known */
+    this.tests = null;
+    /** @type {string|null} the command that gave that result */
+    this.testedWith = null;
   }
 
   /** @returns {string} */
@@ -96,6 +110,18 @@ export class AgentSession {
     if (!this.history.length) return '';
     const items = this.history.slice(-DIGEST_TASKS).map((h) => ({ operator_goal: h.goal.slice(0, 500), your_answer: h.answer.slice(0, 1200), files_changed: h.files }));
     return `Earlier in this session (files may have changed since; read them again before editing):\n${wrapUntrusted('session-history', JSON.stringify(items, null, 1))}`;
+  }
+
+  /**
+   * Run the project's own tests, which the operator approved for this project.
+   * @param {string} command @param {AbortSignal} signal @returns {Promise<import('./commands.mjs').CommandResult>}
+   */
+  async runTests(command, signal) {
+    const client = /** @type {import('./commands.mjs').CommandClient} */ (this.o.commands);
+    const r = await client.wait(client.start(command), signal);
+    this.testedWith = command;
+    this.tests = r.exit_code === 0 ? 'pass' : r.exit_code === null ? null : 'fail';
+    return r;
   }
 
   /** @param {string} goal @param {AbortSignal} [signal] */
@@ -110,6 +136,22 @@ export class AgentSession {
     const seen = new Set();
     let repeats = 0;
     const compact = compactor(Math.max(2000, this.o.contextTokens - AGENT_MAX_OUTPUT_TOKENS - 2500)); // the rest: system prompt, tool specs, reply
+    const project = this.o.project?.() ?? { notes: null, tests: null };
+    const tests = commands ? project.tests : null;
+    if (tests !== this.testedWith) this.tests = null; // the last result came from another command
+    let tested = this.changes.length;
+    let rounds = 0;
+    /** @type {'pass'|'fail'|null} */
+    let before = null;
+    /** @type {'pass'|'fail'|null} */
+    let after = null;
+    const testNow = async (/** @type {'before'|'after'} */ when, /** @type {number} */ step) => {
+      const r = await this.runTests(/** @type {string} */ (tests), abort);
+      const { text, redactions } = resultForModel({ ...r, output: r.output.slice(-6000) });
+      evidence.record('tests.finished', { step, phase: when, exit_code: r.exit_code, timed_out: r.timed_out, timings: { totalMs: r.ms }, result_sha256: sha256(text), redactions });
+      this.o.onTests?.(when, r);
+      return text;
+    };
     const from = this.changes.length;
     const abort = signal ?? new AbortController().signal;
     const result = await runTask({
@@ -121,7 +163,7 @@ export class AgentSession {
       agent: {
         registry: new Map([...createToolRegistry(), ...[readLines, searchAny, ...EDIT_TOOLS, ...(commands ? [runCommandTool] : [])].map((t) => /** @type {const} */ ([t.name, t]))]),
         allowedTools: new Set([...READ_TOOLS, ...EDIT_TOOL_NAMES, ...(commands ? ['run_command'] : [])]),
-        systemPrompt: agentPrompt(Boolean(commands)),
+        systemPrompt: agentPrompt(Boolean(commands), { notes: project.notes && redactSecrets(project.notes).text, tests }),
         sessionContext: this.digest(),
         toolContext: { approvals, changes: this.changes, commands, commandApprovals },
         maxInvalidToolRepairs: 4,
@@ -157,6 +199,12 @@ export class AgentSession {
           } catch {
             return null; // the pipeline plans it again, and records and reports the same refusal
           }
+          if (tests && before === null && isCode(c) && !this.changes.slice(from).some(isCode)) {
+            // Know whether the tests passed before the first change, so that old failures are not blamed on it.
+            if (this.tests === null) await testNow('before', step);
+            before = this.tests;
+            if (abort.aborted) return null;
+          }
           const d = await this.o.approve(c, abort);
           if (!d.approve) return { rule: 'operator-declined', message: `NOT APPLIED: the operator declined this change to ${c.rel}.${d.reason ? ` Reason: ${d.reason}` : ''}` };
           approvals.add(c.key);
@@ -172,12 +220,24 @@ export class AgentSession {
           this.o.onResult?.(describeResult(r), r);
           return text;
         },
+        onAnswer: async (step) => {
+          const code = this.changes.slice(tested).some(isCode);
+          if (!tests || !code) return null;
+          tested = this.changes.length;
+          const output = await testNow('after', step);
+          after = this.tests;
+          // Tests that failed before are the operator's to judge: sent back, they push the model to undo good work.
+          if (after !== 'fail' || before === 'fail' || abort.aborted) return null;
+          rounds += 1;
+          if (rounds > MAX_TEST_ROUNDS) return null;
+          return `${before === 'pass' ? "The project's tests passed before your change and fail now." : "The project's tests fail now. It is not known whether they passed before your change."} Find the cause and fix it. If the test itself is wrong because the goal changed the behaviour, say so and update it.\n${output}`;
+        },
       },
     });
-    const files = [...new Set(this.changes.slice(from).map((c) => c.rel))];
+    const files = [...new Set(this.changes.slice(from).flatMap((c) => (c.to ? [c.rel, c.to] : [c.rel])))];
     const answer = result.result?.report ?? '';
     this.history.push({ goal, answer: answer || `(stopped: ${result.status}, ${result.reason})`, files });
-    return { ...result, answer, files };
+    return { ...result, answer, files, tests: tests && files.length ? { before, after } : null };
   }
 
   /** Undo the most recent change that is still applied. @returns {import('./edit-tools.mjs').Change|null} */
@@ -186,6 +246,7 @@ export class AgentSession {
     if (!c) return null;
     undoChange({ workspace: this.o.workspace }, c);
     this.changes.pop();
+    this.tests = null;
     this.history.push({ goal: '(operator used /undo)', answer: `The last change to ${c.rel} was undone.`, files: [c.rel] });
     return c;
   }

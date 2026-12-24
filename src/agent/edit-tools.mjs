@@ -23,10 +23,10 @@ import { createUnifiedDiff, diffStat } from '../patch/unified-diff.mjs';
 import { sensitivePathFlags } from '../patch/sensitive-paths.mjs';
 
 /** Files that other tools execute or load automatically: always asked about, even in auto mode. */
-const AUTORUN = /(^|\/)(\.vscode|\.idea|\.husky|\.devcontainer|\.envrc|\.tool-versions|\.mise\.toml|\.zed|\.windsurf)(\/|$)/i;
+const AUTORUN = /(^|\/)(\.vscode|\.idea|\.husky|\.devcontainer|\.envrc|\.tool-versions|\.mise\.toml|\.zed|\.windsurf|tantular\.md)(\/|$)/i;
 const REDACTION_MARK = /\[REDACTED:[a-z0-9_-]+\]/gi;
 
-/** @typedef {{ kind: 'edit'|'create', rel: string, before: string|null, after: string, key: string, diff: string, added: number, removed: number, flags: string[] }} Change */
+/** @typedef {{ kind: 'edit'|'create'|'move'|'delete', rel: string, to?: string, id?: string, mode?: number, before: string|null, after: string, key: string, diff: string, added: number, removed: number, flags: string[] }} Change */
 
 /** @param {string} rel */
 export function reviewFlags(rel) {
@@ -55,6 +55,12 @@ function currentText(ctx, rel) {
   return r;
 }
 
+/** Identity of a file on disk, content changes included. @param {string} abs */
+function fileId(abs) {
+  const st = lstatSync(abs, { bigint: true });
+  return `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}`;
+}
+
 /**
  * Plan a call without writing anything.
  * @param {string} name @param {any} args @param {any} ctx @returns {Change}
@@ -66,6 +72,21 @@ export function planChange(name, args, ctx) {
     if (first === -1) throw new TantularError('EDIT_INVALID', `the find text is not in ${rel}; read the file and copy it exactly`);
     if (text.indexOf(args.find, first + 1) !== -1) throw new TantularError('EDIT_INVALID', `the find text occurs more than once in ${rel}; include more surrounding lines`);
     return change('edit', rel, text, text.slice(0, first) + args.replace + text.slice(first + args.find.length));
+  }
+  if (name === 'delete_file') {
+    // Text only, and read in full: this is what /undo restores.
+    const { rel, text } = currentText(ctx, args.path);
+    const { abs } = ctx.workspace.resolve(rel, { expect: 'file' });
+    const diff = createUnifiedDiff(rel, text, '');
+    return { kind: 'delete', rel, before: text, after: '', mode: lstatSync(abs).mode & 0o777, key: sha256(canonicalJson({ kind: 'delete', rel, before: sha256(text) })), diff, ...diffStat(diff), flags: reviewFlags(rel) };
+  }
+  if (name === 'move_file') {
+    const from = ctx.workspace.resolve(args.from, { expect: 'file' });
+    const to = normalizeRelPath(args.to);
+    if (!to) throw new PolicyError('path-type', 'a new file path is required');
+    checkNewPath(ctx.workspace, to);
+    const id = fileId(from.abs);
+    return { kind: 'move', rel: from.rel, to, id, before: null, after: '', key: sha256(canonicalJson({ kind: 'move', rel: from.rel, to, id })), diff: '', added: 0, removed: 0, flags: [...new Set([...reviewFlags(from.rel), ...reviewFlags(to)])] };
   }
   const rel = normalizeRelPath(args.path);
   if (!rel) throw new PolicyError('path-type', 'a file path is required');
@@ -142,28 +163,52 @@ function replaceFile(ctx, rel, expected, text) {
   }
 }
 
+/** Check a new path and create its directories. @param {any} ctx @param {string} rel */
+function makeParents(ctx, rel) {
+  checkNewPath(ctx.workspace, rel);
+  const parts = rel.split('/');
+  // One level at a time, re-checking each: a directory swapped for a link is refused.
+  for (let i = 1; i < parts.length; i += 1) {
+    const dir = parts.slice(0, i).join('/');
+    try {
+      mkdirSync(path.join(ctx.workspace.root, dir));
+    } catch (e) {
+      if (/** @type {any} */ (e)?.code !== 'EEXIST') throw e;
+    }
+    ctx.workspace.resolve(dir, { expect: 'dir' });
+  }
+}
+
+/** Move a file that must still be the one with this identity. @param {any} ctx @param {string} from @param {string} to @param {string|undefined} id */
+function moveFile(ctx, from, to, id) {
+  makeParents(ctx, to);
+  const { abs } = ctx.workspace.resolve(from, { expect: 'file' });
+  if (fileId(abs) !== id) throw new TantularError('EDIT_CONFLICT', `${from} changed on disk; not moved`);
+  renameSync(abs, path.join(ctx.workspace.root, to));
+}
+
 /** @param {any} ctx @param {Change} c */
 export function applyChange(ctx, c) {
+  if (c.kind === 'move') return moveFile(ctx, c.rel, /** @type {string} */ (c.to), c.id);
+  if (c.kind === 'delete') {
+    const { abs } = ctx.workspace.resolve(c.rel, { expect: 'file' });
+    if (currentText(ctx, c.rel).text !== c.before) throw new TantularError('EDIT_CONFLICT', `${c.rel} changed on disk; not deleted`);
+    return unlinkSync(abs);
+  }
   if (c.kind === 'edit') replaceFile(ctx, c.rel, /** @type {string} */ (c.before), c.after);
   else {
-    checkNewPath(ctx.workspace, c.rel);
-    const parts = c.rel.split('/');
-    // One level at a time, re-checking each: a directory swapped for a link is refused.
-    for (let i = 1; i < parts.length; i += 1) {
-      const dir = parts.slice(0, i).join('/');
-      try {
-        mkdirSync(path.join(ctx.workspace.root, dir));
-      } catch (e) {
-        if (/** @type {any} */ (e)?.code !== 'EEXIST') throw e;
-      }
-      ctx.workspace.resolve(dir, { expect: 'dir' });
-    }
+    makeParents(ctx, c.rel);
     writeNew(path.join(ctx.workspace.root, c.rel), c.after, 0o644);
   }
 }
 
 /** Undo one applied change; refuses if the file is no longer what the agent wrote. @param {any} ctx @param {Change} c */
 export function undoChange(ctx, c) {
+  if (c.kind === 'move') return moveFile(ctx, /** @type {string} */ (c.to), c.rel, c.id);
+  if (c.kind === 'delete') {
+    makeParents(ctx, c.rel);
+    return writeNew(path.join(ctx.workspace.root, c.rel), /** @type {string} */ (c.before), c.mode ?? 0o644);
+  }
   if (c.kind === 'edit') return replaceFile(ctx, c.rel, c.after, /** @type {string} */ (c.before));
   const target = ctx.workspace.resolve(c.rel, { expect: 'file' });
   if (currentText(ctx, c.rel).text !== c.after) throw new TantularError('EDIT_CONFLICT', `${c.rel} changed since the agent created it; not deleted`);
@@ -184,6 +229,8 @@ const editTool = (name, description, schema) => ({
   run: (/** @type {Change} */ c, /** @type {any} */ ctx) => {
     applyChange(ctx, c);
     ctx.changes.push(c);
+    if (c.kind === 'move') return { text: `moved ${c.rel} to ${c.to}. Other files that refer to it are not updated by this.`, data: { path: c.rel, applied: true } };
+    if (c.kind === 'delete') return { text: `deleted ${c.rel}`, data: { path: c.rel, applied: true } };
     return { text: `${c.kind === 'create' ? 'created' : 'edited'} ${c.rel} (+${c.added} -${c.removed}). The file now contains exactly this change; no need to check it.`, data: { path: c.rel, added: c.added, removed: c.removed, sha256: sha256(c.after), applied: true } };
   },
 });
@@ -202,6 +249,18 @@ export const EDIT_TOOLS = [
     additionalProperties: false,
     required: ['path', 'content'],
     properties: { path: PATH, content: { type: 'string', maxLength: 20000 } },
+  }),
+  editTool('move_file', 'Move or rename one file. Missing directories are created. Fails if the new path exists. The operator approves every change.', {
+    type: 'object',
+    additionalProperties: false,
+    required: ['from', 'to'],
+    properties: { from: PATH, to: { ...PATH, description: 'New file path relative to the workspace root.' } },
+  }),
+  editTool('delete_file', 'Delete one text file. The operator approves every change.', {
+    type: 'object',
+    additionalProperties: false,
+    required: ['path'],
+    properties: { path: PATH },
   }),
 ];
 export const EDIT_TOOL_NAMES = new Set(EDIT_TOOLS.map((t) => t.name));

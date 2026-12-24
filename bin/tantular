@@ -53,6 +53,7 @@ real() { "$node" -e 'process.stdout.write(require("node:fs").realpathSync.native
 folder="."
 helium=0
 hosted=0
+eval=0
 project="${TANTULAR_VERTEX_PROJECT:-}"
 args=()
 while [ $# -gt 0 ]; do
@@ -60,6 +61,7 @@ while [ $# -gt 0 ]; do
     -h|--help) exec "$node" "$install/bin/tantular-agent.mjs" --help ;;
     --helium) helium=1; shift ;;
     --hosted) hosted=1; shift ;;
+    --eval) eval=1; args+=(--eval); shift ;;
     --setup-hosted) setup_hosted; exit 0 ;;
     --vertex-project) project="${2:?--vertex-project needs a value}"; shift 2 ;;
     --profile|--goal|-g|--context-tokens|--reasoning|--vertex-location) args+=("$1" "${2:?$1 needs a value}"); shift 2 ;;
@@ -92,9 +94,18 @@ if [ "$helium" = 1 ]; then
 fi
 
 umask 077
+if [ "$eval" = 1 ]; then
+  # The tasks are done on copies, so the model never sees the solutions or the checks.
+  mkdir -p "$HOME/.tantular-coder/eval-work"
+  folder="$(mktemp -d "$HOME/.tantular-coder/eval-work/$(date +%Y%m%d-%H%M%S)-XXXXXX")"
+  for task in "$install"/evals/tasks/*/; do cp -R "${task}files" "$folder/$(basename "$task")"; done
+fi
 sessions="$HOME/.tantular-coder/agent-sessions"
 mkdir -p "$sessions"
+# Approvals given for a project (its notes, its test command) carry over from the latest session that has them.
+approvals="$(ls -1d "$sessions"/*/approvals.json 2>/dev/null | tail -1 || true)"
 session="$(mktemp -d "$sessions/$(date +%Y%m%d-%H%M%S)-XXXXXX")"
+[ -z "$approvals" ] || cp "$approvals" "$session/approvals-in.json"
 umask 022
 
 install="$(real "$install")"; folder="$(real "$folder")"; session="$(real "$session")"

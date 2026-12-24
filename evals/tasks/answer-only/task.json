@@ -1,0 +1,8 @@
+{
+  "goal": "What does index.js print, and why? Do not edit anything.",
+  "tests": "reading code without editing it",
+  "solution": {
+    "deleted": [],
+    "answer": "It prints 69: the lowest value, 4, is dropped, and (8 + 15) * 3 = 69."
+  }
+}

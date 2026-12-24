@@ -1,0 +1,10 @@
+{
+  "goal": "One of the files in formats/ is not used by anything. Delete that file and leave the rest alone.",
+  "tests": "finding out what is safe to delete",
+  "solution": {
+    "deleted": [
+      "formats/xml.js"
+    ],
+    "answer": "Done."
+  }
+}

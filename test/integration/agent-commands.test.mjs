@@ -28,8 +28,8 @@ function places(files = { 'a.txt': 'hello\n' }) {
   return { ...w, p: { workspace: w.root, dir, scratch: path.join(dir, 'scratch') } };
 }
 
-async function withSession(script, approve, fn) {
-  const w = places();
+async function withSession(script, approve, fn, extra = {}, files = undefined) {
+  const w = places(files);
   let stop = false;
   const served = serveCommands({ workspace: w.root, dir: w.p.dir, wrap: open, check: false, stopped: () => stop });
   const client = new CommandClient(w.p.dir);
@@ -41,8 +41,9 @@ async function withSession(script, approve, fn) {
   const asked = [];
   const session = new AgentSession({
     workspace: Workspace.open(w.root), policy, policyHash: hash, consent: new ConsentLedger(clock), contextTokens: 32768, commands: client,
-    createProvider: () => ({ provider, profile: { id: 'mock', defaults: {} } }), createEvidence: () => evidence,
+    createProvider: () => ({ provider, profile: { id: 'mock', defaults: {} } }), createEvidence: (n) => (n === 1 ? evidence : new EvidenceLog({ clock, runId: `r${n}` })),
     approve: async () => ({ approve: true, source: 'operator' }),
+    ...extra,
     approveCommand: async (c, signal) => {
       asked.push(c);
       return approve(c, signal);
@@ -74,6 +75,59 @@ test('commands: an approved command runs and its redacted result reaches the mod
     assert.equal(verifyEvidenceDir(s.evidence.dir).ok, true);
     assert.match(s.provider.requests[0].system, /run the project's tests/);
   });
+});
+
+test('tests run by themselves: before the first change, after every answer that changed something, and failures go back to the model', async () => {
+  const files = { 'v.txt': '1\n' };
+  const edit = (find, replace) => call('edit_file', { path: 'v.txt', find, replace });
+  const seen = [];
+  const extra = { project: () => ({ notes: 'Be brief.', tests: 'cat v.txt; grep -q "[13]" v.txt' }), onTests: (when, r) => seen.push([when, r.exit_code]) };
+  await withSession([say('Just an answer.'), edit('1', '2'), say('Done.'), edit('2', '3'), say('Fixed.')], () => ({ approve: true }), async (s) => {
+    assert.equal((await s.session.run('question')).tests, null);
+    assert.deepEqual(seen, [], 'nothing changed, nothing tested');
+    const r = await s.session.run('change it');
+    assert.deepEqual([r.status, r.answer, r.tests], ['completed', 'Fixed.', { before: 'pass', after: 'pass' }]);
+    assert.deepEqual(seen, [['before', 0], ['after', 1], ['after', 0]]);
+    assert.match(s.provider.requests[3].messages.at(-1).content, /passed before your change and fail now[\s\S]*<untrusted-data source="tool:run_command"[\s\S]*exit code 1\n2\n/);
+    assert.match(s.provider.requests[0].system, /Project notes[\s\S]*Be brief\.[\s\S]*Security rules/);
+    assert.deepEqual(s.asked, []);
+  }, extra, files);
+  // A model that never gets it right is stopped after three more tries.
+  seen.length = 0;
+  let n = 1;
+  const endless = Array.from({ length: 8 }, () => [edit(String(n), `${(n = n === 1 ? 20 : n + 20)}`), say('Done.')]).flat();
+  await withSession(endless, () => ({ approve: true }), async (s) => {
+    const r = await s.session.run('change it');
+    assert.deepEqual([r.status, r.tests], ['completed', { before: 'pass', after: 'fail' }]);
+    assert.equal(seen.filter(([w]) => w === 'after').length, 4);
+  }, { ...extra, project: () => ({ notes: null, tests: 'grep -qx 1 v.txt' }) }, files);
+});
+
+test('tests: skipped when only the notes changed; old failures are not sent back; a result counts for its own command only', async () => {
+  const files = { 'v.txt': '1\n', 'TANTULAR.md': 'old\n' };
+  const seen = [];
+  let tests = 'false';
+  const extra = { project: () => ({ notes: null, tests }), onTests: (when, r) => seen.push([when, r.exit_code]) };
+  const notes = (find, replace) => call('edit_file', { path: 'TANTULAR.md', find, replace });
+  const edit = (find, replace) => call('edit_file', { path: 'v.txt', find, replace });
+  const script = [notes('old', 'new'), say('Notes done.'), notes('new', 'newer'), edit('1', '2'), say('Code done.'), edit('2', '3'), say('Again.'), edit('3', '4'), say('Broke it.'), edit('4', '3'), say('Fixed.')];
+  await withSession(script, () => ({ approve: true }), async (s) => {
+    const first = await s.session.run('notes');
+    assert.deepEqual([first.answer, first.tests, seen], ['Notes done.', { before: null, after: null }, []]);
+    // Failing before the change: reported, and the model is not sent back to work.
+    const second = await s.session.run('notes and code');
+    assert.deepEqual([second.answer, second.tests, seen], ['Code done.', { before: 'fail', after: 'fail' }, [['before', 1], ['after', 1]]]);
+    // Another command: the failure above says nothing about it, so it is run before the change.
+    seen.length = 0;
+    tests = 'true';
+    const third = await s.session.run('code');
+    assert.deepEqual([third.tests, seen], [{ before: 'pass', after: 'pass' }, [['before', 0], ['after', 0]]]);
+    // A change that breaks passing tests still goes back.
+    seen.length = 0;
+    tests = 'grep -q 3 v.txt';
+    const fourth = await s.session.run('code');
+    assert.deepEqual([fourth.answer, fourth.tests, seen], ['Fixed.', { before: 'pass', after: 'pass' }, [['before', 0], ['after', 1], ['after', 0]]]);
+  }, extra, files);
 });
 
 test('commands: interrupting stops the running command and the task', async () => {

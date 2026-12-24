@@ -1,0 +1,8 @@
+{
+  "goal": "In text.js, add an exported function initials(name) in the same style as shout. It returns the first letter of each word in upper case, for example \"siti nur aisyah\" gives \"SNA\". Extra spaces must not matter, and an empty name gives an empty string.",
+  "tests": "a small new function",
+  "solution": {
+    "deleted": [],
+    "answer": "Done."
+  }
+}
