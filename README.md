@@ -80,7 +80,7 @@ aliased grants, missing grants, and `--allow-child-process`, `--allow-worker`, `
 `--allow-wasi` are refused with rule IDs (`permission-grant-unexpected`,
 `permission-grant-unparseable`, `permission-grant-missing`). An explicit evidence directory must
 therefore exist before a confined run. This validates the launch configuration and selected
-`process.permission.has()` probes on Node 22.17.0 only; it does not enumerate the complete effective
+`process.permission.has()` probes on Node 22.24.0 and 22.17.0 only; it does not enumerate the complete effective
 runtime permissions. Use the command `doctor` prints; see
 [`docs/SECURITY-MODEL.md`](docs/SECURITY-MODEL.md) §3 for the Node 22.17 grant-order defect.
 

@@ -13,6 +13,7 @@ done
 install="$(cd -P "$(dirname "$self")/.." && pwd)"
 node="${TANTULAR_NODE:-node}"
 conf="$HOME/.tantular-coder/hosted.conf"
+local_conf="$HOME/.tantular-coder/local.conf"
 keychain="tantular-hosted"
 
 # Ask for the server's address, model and key, check them, and save them. The key goes to the macOS
@@ -50,9 +51,61 @@ setup_hosted() {
   echo "Saved. Start with: tantular . --hosted"
 }
 
+# Prepare a model that runs on this computer: check Ollama and the memory, download the model after a yes,
+# try it once and remember it as the default. Nothing but the download uses the network.
+setup_local() {
+  local api="http://127.0.0.1:11434" mem free best n profile model size need reply
+  # The confinement is verified for exact Node.js versions only; the agent refuses to start on any other.
+  "$node" --input-type=module -e 'const { pathToFileURL } = await import("node:url"); const { SUPPORTED_NODE_VERSIONS: v } = await import(pathToFileURL(process.argv[1]).href); if (!v.includes(process.version)) { console.error(`error: Tantular Coder needs Node.js ${v.join(" or ")}, and this is ${process.version}. Get it from https://nodejs.org/download/release/${v[0]}/`); process.exit(1); }' "$install/src/security/permission-boundary.mjs" || exit 2
+  command -v ollama >/dev/null || {
+    echo "Ollama, the free program that runs the model, is not installed." >&2
+    echo "Download it from https://ollama.com/download, open it once, then run this setup again." >&2; exit 2; }
+  curl -fsS --max-time 5 "$api/api/version" >/dev/null 2>&1 || {
+    echo "Ollama is installed but not running. Open the Ollama app (or run: ollama serve), then run this setup again." >&2; exit 2; }
+  if [ "$(uname)" = Darwin ]; then mem="$(sysctl -n hw.memsize)"; else mem="$(awk '/^MemTotal/ {printf "%.0f", $2 * 1024}' /proc/meminfo)"; fi
+  mem=$(( (mem + 536870912) / 1073741824 ))
+  echo "This computer has $mem GB of memory."
+  if [ "$mem" -ge 24 ]; then best=1; else best=2; fi
+  if [ "$mem" -lt 8 ]; then
+    echo "That is too little for a useful model. Use your own server (tantular --setup-hosted) or Gemini Helium (tantular --help)." >&2; exit 2
+  fi
+  echo "Models:"
+  echo "  1) Tantular        about 11 GB to download, for computers with 24 GB of memory or more"
+  echo "  2) Tantular Lite   about 4 GB to download, smaller and weaker"
+  read -r -p "Which one? [$best] " n
+  case "${n:-$best}" in
+    1) profile=tantular-latest; size=11 ;;
+    2) profile=tantular-lite; size=4 ;;
+    *) echo "error: type 1 or 2" >&2; exit 2 ;;
+  esac
+  model="$("$node" -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")).model' "$install/src/providers/profiles/$profile.json")"
+  if curl -fsS --max-time 15 "$api/api/tags" | "$node" -e 'const j=JSON.parse(require("node:fs").readFileSync(0,"utf8"));process.exit(j.models?.some((m)=>m.name===process.argv[1])?0:1)' "$model"; then
+    echo "$model is already on this computer."
+  else
+    free=$(( $(df -Pk "$HOME" | awk 'NR==2 {print $4}') / 1048576 )); need=$((size + 5))
+    [ "$free" -ge "$need" ] || { echo "error: only $free GB of disk space is free; this model needs about $need GB" >&2; exit 2; }
+    read -r -p "Download $model from ollama.com, about $size GB? [y/N] " n
+    case "$n" in [yY]*) ;; *) echo "Nothing was downloaded."; exit 1 ;; esac
+    OLLAMA_HOST=127.0.0.1:11434 ollama pull "$model" || { echo "error: the download failed. Run this setup again to go on where it stopped" >&2; exit 1; }
+  fi
+  echo "Trying the model. The first start can take a few minutes ..."
+  reply="$("$node" -p 'JSON.stringify({model:process.argv[1],stream:false,think:false,options:{num_predict:16,temperature:0},messages:[{role:"system",content:"You are a test."},{role:"user",content:"Reply with the word OK."}]})' "$model" \
+    | curl -fsS --max-time 600 -H 'Content-Type: application/json' -d @- "$api/api/chat" 2>/dev/null \
+    | "$node" -p 'JSON.parse(require("node:fs").readFileSync(0,"utf8")).message?.content?.trim()?"ok":""' 2>/dev/null)" || reply=""
+  [ "$reply" = ok ] || { echo "error: the model did not answer. Close other large programs and run this setup again, or choose the smaller model" >&2; exit 1; }
+  mkdir -p "$(dirname "$conf")"
+  (umask 077; printf '%s\n' "$profile" > "$local_conf")
+  if command -v tantular >/dev/null; then n=tantular; else n="$install/bin/tantular"; fi
+  echo "Ready. The model runs on this computer and your code stays here."
+  echo "Start with: $n <your project folder>"
+}
+
 real() { "$node" -e 'process.stdout.write(require("node:fs").realpathSync.native(process.argv[1]))' -- "$1"; }
 
+[ "$*" != setup ] || { setup_local; exit 0; } # a folder of that name: tantular ./setup
+
 folder="."
+profile=0
 helium=0
 hosted=0
 eval=0
@@ -69,7 +122,8 @@ while [ $# -gt 0 ]; do
     --eval-hard) eval=1; tasks=hard; args+=(--eval-hard); shift ;;
     --setup-hosted) setup_hosted; exit 0 ;;
     --vertex-project) project="${2:?--vertex-project needs a value}"; shift 2 ;;
-    --profile|--goal|-g|--context-tokens|--reasoning|--vertex-location) args+=("$1" "${2:?$1 needs a value}"); shift 2 ;;
+    --profile) profile=1; args+=("$1" "${2:?$1 needs a value}"); shift 2 ;;
+    --goal|-g|--context-tokens|--reasoning|--vertex-location) args+=("$1" "${2:?$1 needs a value}"); shift 2 ;;
     -*) echo "error: unknown option $1 (see: tantular --help)" >&2; exit 2 ;;
     *) folder="$1"; shift ;;
   esac
@@ -87,6 +141,12 @@ if [ "$hosted" = 1 ]; then
     export TANTULAR_HOSTED_KEY
     args+=(--api-key-env TANTULAR_HOSTED_KEY)
   fi
+fi
+
+# The model chosen in "tantular setup".
+if [ "$helium$hosted$profile" = 000 ] && [ -f "$local_conf" ]; then
+  read -r chosen < "$local_conf" || true
+  case "$chosen" in tantular-latest|tantular-lite) args+=(--profile "$chosen") ;; esac
 fi
 
 if [ "$helium" = 1 ]; then
@@ -114,6 +174,8 @@ session="$(mktemp -d "$sessions/$(date +%Y%m%d-%H%M%S)-XXXXXX")"
 umask 022
 
 install="$(real "$install")"; folder="$(real "$folder")"; session="$(real "$session")"
+# The agent cannot resolve a home directory it may not read, so it gets the real path from here.
+HOME="$(real "$HOME")"; export HOME
 
 # Node 22.17 exposes "/" when read grants span two top-level directories in the wrong order (see
 # src/security/permission-boundary.mjs, which refuses such a start). The odd one out must come last.

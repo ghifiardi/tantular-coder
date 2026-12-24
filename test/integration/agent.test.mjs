@@ -514,6 +514,39 @@ test('launcher: setup refuses an unencrypted internet address before it asks for
   for (const a of ['http://127.0.0.1:11435', 'https://gpu.example.com/v1']) assert.match(setupWith(a).calls, /^curl /, a);
 });
 
+test('launcher: setup downloads a local model only after a yes, tries it and remembers it', async () => {
+  const model = 'ghifidanukusumo/tantular:lite';
+  const run = (answers, { ollama = true, running = true, has = false, answer = 'OK' } = {}) => {
+    const home = tempDir('tc-agent-home-');
+    const bin = path.join(home, 'bin');
+    mkdirSync(bin);
+    const fake = (f, body) => { writeFileSync(path.join(bin, f), `#!/bin/bash\necho "${f} $*" >> "$HOME/calls"\n${body}\n`); chmodSync(path.join(bin, f), 0o755); };
+    fake('uname', 'echo Darwin');
+    fake('sysctl', 'echo 17179869184');
+    fake('df', 'echo header; echo "disk 1 1 104857600 1% /"');
+    if (ollama) fake('ollama', 'exit 0');
+    fake('curl', `case "$*" in *version*) exit ${running ? 0 : 7} ;; *tags*) echo '${JSON.stringify({ models: has ? [{ name: model }] : [] })}' ;; *chat*) cat > "$HOME/sent"; echo '${JSON.stringify({ message: { content: answer } })}' ;; esac`);
+    const env = { HOME: home, USER: 'u', PATH: `${bin}:/usr/bin:/bin`, TANTULAR_NODE: process.execPath };
+    const r = spawnSync('/bin/bash', [path.join(ROOT, 'bin', 'tantular'), 'setup'], { env, encoding: 'utf8', input: answers });
+    const file = (f) => (existsSync(path.join(home, f)) ? readFileSync(path.join(home, f), 'utf8') : '');
+    return { ...r, calls: file('calls'), sent: file('sent'), saved: file('.tantular-coder/local.conf') };
+  };
+  const ok = run('\ny\n');
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.match(ok.stdout, /has 16 GB[^]*Ready\./);
+  assert.match(ok.calls, new RegExp(`ollama pull ${model}`));
+  assert.equal(JSON.parse(ok.sent).model, model);
+  assert.equal(ok.saved, 'tantular-lite\n');
+  const no = run('\nn\n');
+  assert.deepEqual([no.status, no.saved, /pull/.test(no.calls)], [1, '', false]);
+  const present = run('2\n', { has: true });
+  assert.deepEqual([present.status, present.saved, /pull/.test(present.calls)], [0, 'tantular-lite\n', false]);
+  const silent = run('2\n', { has: true, answer: '' });
+  assert.deepEqual([silent.status, silent.saved], [1, '']);
+  assert.match(run('', { running: false }).stderr, /not running/);
+  if (!existsSync('/usr/bin/ollama')) assert.match(run('', { ollama: false }).stderr, /ollama\.com\/download/);
+});
+
 test('agent: finished work is checked with a fresh context, and what the check repairs is checked once more', async () => {
   const wrong = { ...FIX, replace: 'return a * b;' };
   const s = setup({ check: true, scripts: [

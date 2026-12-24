@@ -20,6 +20,10 @@ import { ConsentLedger } from '../../src/security/consent.mjs';
 import { createClock } from '../../src/core/clock.mjs';
 import { MockProvider } from '../../src/providers/mock.mjs';
 
+/** Node 22.24.0 refuses to resolve paths that are not granted, so some launches are refused under another rule. */
+const byNode = (/** @type {string} */ on2217, /** @type {string} */ on2224) => ({ 'v22.17.0': on2217, 'v22.24.0': on2224 })[process.version] ?? assert.fail(`not measured on ${process.version}`);
+const denied = (/** @type {string} */ rule) => new RegExp(`POLICY_DENIED \\(${rule}\\)`);
+
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const BIN = path.join(ROOT, 'bin', 'tantular-coder.mjs');
 const MODEL_COMMANDS = ['analyze', 'plan', 'propose'];
@@ -100,7 +104,7 @@ test('permission model active: confined run succeeds; evidence and manifest reco
     // is not granted, so the H02 creation-directory check fails closed) -> refused, nothing created
     const absent = cli(args, grantsFor(ev));
     assert.equal(absent.code, 3, absent.stderr);
-    assert.match(absent.stderr, /POLICY_DENIED \(evidence-unverifiable\)/);
+    assert.match(absent.stderr, denied(byNode('evidence-unverifiable', 'permission-grant-unexpected')));
     assert.equal(absent.stdout, '');
     assert.equal(existsSync(ev), false);
     assert.deepEqual(readdirSync(evRoot), []);
@@ -198,7 +202,7 @@ test('no automatic fallback: a confined run that hits a permission refusal fails
     const flags = ['--permission', `--allow-fs-read=${w.root}`, `--allow-fs-read=${scriptPath}`, `--allow-fs-write=${ev}`, `--allow-fs-read=${ROOT}`];
     const r = cli(['propose', '--workspace', w.root, '--goal', 'x', '--provider', 'mock', '--mock-script', scriptPath, '--evidence-dir', ev], flags);
     assert.equal(r.code, 3);
-    assert.match(r.stderr, /POLICY_DENIED \(permission-grant-missing\)/);
+    assert.match(r.stderr, denied(byNode('permission-grant-missing', 'permission-grant-unexpected')));
     assert.ok(!r.stderr.includes('WARNING'));
     assert.ok(!r.stdout.includes('status:'));
     assert.deepEqual(readdirSync(evRoot), []);
@@ -577,7 +581,7 @@ for (const mode of ['confined', 'exception']) {
         // created, no provider work; it is created beforehand (mode 0700), as doctor requires
         const r = cli([...base(absent), '--goal=-x: describe', '--max-steps', '2'], nodeFlags(absent));
         assert.equal(r.code, 3, r.stderr);
-        assert.match(r.stderr, /POLICY_DENIED \(evidence-unverifiable\)/);
+        assert.match(r.stderr, denied(byNode('evidence-unverifiable', 'permission-grant-unexpected')));
         assert.equal(existsSync(absent), false, 'absent destination stays absent');
         mkdirSync(absent, { mode: 0o700 });
       }

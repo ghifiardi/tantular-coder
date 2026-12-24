@@ -12,5 +12,5 @@ test('only a comment is added, right above the function', () => {
     rest.splice(i, 1);
   }
   assert.ok(rest.length > 0 && rest.length <= 8 && rest.every((l) => /^\s*(\/\/|\/\*|\*)/.test(l)), JSON.stringify(rest));
-  assert.match(lines[lines.findIndex((l) => l.startsWith('export function loudness')) - 1], /^\s*(\/\/|\*)/);
+  assert.match(lines[lines.findIndex((l) => l.startsWith('export function loudness')) - 1], /^\s*(\/\/|\/\*.*\*\/|\*)/);
 });

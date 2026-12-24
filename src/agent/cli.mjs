@@ -29,9 +29,10 @@ const INSTALL_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 
 export const AGENT_HELP = `Tantular Coder agent: reads and edits the code in one folder, with your approval.
 
-Usage: tantular [folder] [options]          (folder defaults to the current directory)
+Usage: tantular setup                       (first time: get a model that runs on this computer)
+       tantular [folder] [options]          (folder defaults to the current directory)
 
-  --profile <id>           Local model profile (default tantular-latest; e.g. tantular-lite, tantular-cyber)
+  --profile <id>           Local model profile (default: the one from setup, else tantular-latest)
   --hosted                 Use the model on your own server; asks before sending code
   --setup-hosted           Save or change that server's address, model and key
   --helium                 Use Gemini Helium on Vertex AI (remote, billed); asks before sending code
