@@ -39,6 +39,7 @@ Usage: tantular [folder] [options]          (folder defaults to the current dire
   --goal, -g <text>        Do one task, then exit
   --eval                   Score the chosen model on 12 small coding tasks (macOS)
   --eval-hard              The same with 12 hard tasks, in JavaScript and Python
+  --no-check               Do not look at finished work a second time (see /check)
   --context-tokens <n>     Context window to use (default 32768, Helium 131072)
   --reasoning auto|on|off
 
@@ -47,6 +48,7 @@ In the session: type a task, or
   /auto      stop asking for ordinary edits (sensitive files are always asked)
   /ask       ask for every edit again            /quit      leave (also Ctrl-D)
   /init      write TANTULAR.md, notes about this project that are used in every session
+  /check     look at finished work a second time, with a fresh context: "/check off", "/check on" (default)
   /test      run the tests; "/test <command>" sets the command that runs after every change; "/test off"
 Ctrl-C stops the current task. /quit works at any time; other text typed while it works is ignored.
 On macOS the agent can run commands such as your tests. You approve each one, and it runs in a sandbox:
@@ -152,7 +154,7 @@ export async function agentMain(argv, io) {
         workspace: { type: 'string' }, 'evidence-dir': { type: 'string' }, provider: { type: 'string' }, profile: { type: 'string' },
         'vertex-project': { type: 'string' }, 'vertex-location': { type: 'string' }, 'access-token-env': { type: 'string' },
         'base-url': { type: 'string' }, model: { type: 'string' }, 'api-key-env': { type: 'string' },
-        'context-tokens': { type: 'string' }, reasoning: { type: 'string' }, goal: { type: 'string', short: 'g' }, eval: { type: 'boolean' }, 'eval-hard': { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
+        'context-tokens': { type: 'string' }, reasoning: { type: 'string' }, goal: { type: 'string', short: 'g' }, eval: { type: 'boolean' }, 'eval-hard': { type: 'boolean' }, 'no-check': { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
       },
     });
     if (v.help) {
@@ -224,7 +226,7 @@ export async function agentMain(argv, io) {
       input.onExtra = (l) => isQuit(l) && end();
       input.rl.on('SIGINT', end);
       process.on('SIGINT', end);
-      const r = await runEvals({ tasksDir: path.join(install, 'evals', v['eval-hard'] ? 'hard' : 'tasks'), workDir: workspace.root, sessionDir: evidenceDir, client, say, signal: stop.signal, model: d.model, policy, policyHash, clock, consent, createProvider: make, contextTokens, reasoning: /** @type {any} */ (reasoning) });
+      const r = await runEvals({ check: !v['no-check'], tasksDir: path.join(install, 'evals', v['eval-hard'] ? 'hard' : 'tasks'), workDir: workspace.root, sessionDir: evidenceDir, client, say, signal: stop.signal, model: d.model, policy, policyHash, clock, consent, createProvider: make, contextTokens, reasoning: /** @type {any} */ (reasoning) });
       return r.passed === r.total ? 0 : 1;
     }
     if (v.goal === undefined) say('  Type a task, or /help. Every edit is shown to you before it is written.');
@@ -274,7 +276,10 @@ export async function agentMain(argv, io) {
       if (!ok) for (const l of visible(r.output).trimEnd().split('\n').slice(-12)) say(paint(color, '2', `  ${l.slice(0, 300)}`));
       say(paint(color, ok ? '32' : '33', `  Tests ${when === 'before' ? 'before the change' : 'now'}: ${ok ? 'pass' : describeResult(r)} (${(r.ms / 1000).toFixed(1)}s)`));
     };
+    let check = !v['no-check'];
     const session = new AgentSession({
+      check: () => check,
+      onPass: (why) => say(paint(color, '2', why === 'check' ? '\n  Checking the work with a fresh look (/check off turns this off) ...' : '\n  Stopped halfway. Going on with a fresh look ...')),
       commands: noCommands ? null : client,
       project: () => {
         const n = readNotes(workspace);
@@ -394,7 +399,7 @@ export async function agentMain(argv, io) {
       if (!t) continue;
       if (isQuit(t.split('\n')[0])) break;
       if (t.includes('\n')) {
-        if (/^\s*\/(help|auto|ask|changes|undo|test|init|quit|exit)(\s|$)/m.test(t)) {
+        if (/^\s*\/(help|auto|ask|check|changes|undo|test|init|quit|exit)(\s|$)/m.test(t)) {
           say('That was several lines with a / command in them. Nothing was done: enter / commands one at a time.');
           continue;
         }
@@ -405,6 +410,9 @@ export async function agentMain(argv, io) {
         else if (t === '/auto') {
           auto = true;
           say('Ordinary edits are now applied without asking. Sensitive files still ask. /ask turns this off.');
+        } else if (t === '/check on' || t === '/check off' || t === '/check') {
+          if (t !== '/check') check = t === '/check on';
+          say(check ? 'Finished work is looked at a second time. /check off turns this off.' : 'Finished work is not looked at again. /check on turns this on.');
         } else if (t === '/ask') {
           auto = false;
           say('Every edit asks again.');

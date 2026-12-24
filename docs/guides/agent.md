@@ -52,6 +52,18 @@ tests now and `/test off` stops the automatic runs. The sandbox limits below app
 
 Approvals are remembered in the newest session folder and carried to the next session.
 
+## A second look
+
+When the model says it is done and code has changed, the agent looks at the work again before you get the answer.
+The second look starts with a fresh context: it gets your goal, the changes and the files, but not the reasoning or the
+summary of the first attempt. It goes through the rules in the goal and in the comments, looks for forgotten places,
+tries unusual input and repairs what is wrong. If it changed code, that is checked once more. A task that stopped
+halfway, for example because it used all its steps, goes on in the same way.
+
+There are at most two such passes. Each has the limits of a task of its own, and you approve its edits and commands as
+usual. It costs time and model use: `/check off` turns it off for the session, `--no-check` from the start. It finds
+some mistakes, not all; it is the same model.
+
 ## Running commands (macOS)
 
 The agent can ask to run a command, usually your tests, read the result and fix what fails. You see each
@@ -93,6 +105,7 @@ server allows that much, or try `--reasoning off`.
 bin/tantular --eval              # local model
 bin/tantular --eval --hosted     # your own server
 bin/tantular --eval-hard --hosted
+bin/tantular --eval-hard --hosted --no-check   # without the second look
 ```
 
 This runs 12 small JavaScript tasks, or with `--eval-hard` 12 hard ones in JavaScript and Python, from
@@ -117,7 +130,7 @@ sandbox. One run is a rough indication: a difference of one or two tasks can be 
 - **Evidence.** Every task writes a hash-chained log under `~/.tantular-coder/agent-sessions/`, checked
   with `tantular-coder verify-evidence <session>/task-0001`.
 
-Limits per task: 30 steps, 60 tool calls, 30 minutes (including the time you take to answer), 4 MiB
+Limits per pass (a task is one pass, plus up to two for the second look): 30 steps, 60 tool calls, 30 minutes (including the time you take to answer), 4 MiB
 read, and per reply the output that the context has left (4096 to 24576 tokens). These are higher than the read-only commands' caps.
 
 ## Limitations

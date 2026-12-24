@@ -12,6 +12,7 @@ import { wrapUntrusted } from '../security/untrusted.mjs';
 import { readLines, searchAny } from './read-tools.mjs';
 import { runCommandTool, resultForModel, describeResult } from './commands.mjs';
 import { isNotes } from './project.mjs';
+import { createUnifiedDiff } from '../patch/unified-diff.mjs';
 import { EDIT_TOOLS, EDIT_TOOL_NAMES, planChange, undoChange } from './edit-tools.mjs';
 
 /** Per-task limits. Higher than the read-only commands' caps, because a coding task takes more steps. */
@@ -34,6 +35,51 @@ const ELIDED = '[older tool result removed to save context; call the tool again 
 
 /** Project notes are not code: changing only them cannot break a test. @param {{ rel: string, to?: string }} c */
 const isCode = (c) => !isNotes(c.to ?? c.rel);
+
+/** How often a task may be looked at again with a fresh context: to check it, or to go on after it stopped halfway. */
+export const MAX_EXTRA_PASSES = 2;
+const STOPPED_HALFWAY = new Set(['empty_response', 'invalid_tool_calls', 'repeated_tool_calls']);
+const DIFF_CHARS = 16_000;
+
+/** @param {{ status: string, reason: string }} r */
+const stoppedHalfway = (r) => r.status === 'incomplete' || r.status === 'budget_exhausted' || STOPPED_HALFWAY.has(r.reason);
+
+/**
+ * What a fresh look gets besides the goal. It does not see the reasoning or the summary of the earlier attempt,
+ * so that it judges the files and not the story about them.
+ * @param {'check'|'continue'} why @param {import('./edit-tools.mjs').Change[]} changes @param {string[]} declined @param {boolean} commands
+ */
+export function freshLook(why, changes, declined, commands) {
+  /** @type {Map<string, { before: string, after: string }>} */
+  const net = new Map();
+  const moves = [];
+  for (const c of changes) {
+    if (c.kind === 'move') moves.push(`moved ${c.rel} to ${c.to}`);
+    else net.set(c.rel, { before: net.get(c.rel)?.before ?? c.before ?? '', after: c.after });
+  }
+  let text = moves.join('\n');
+  const left = [];
+  for (const [rel, { before, after }] of net) {
+    const diff = createUnifiedDiff(rel, before, after);
+    if (text.length + diff.length > DIFF_CHARS) left.push(rel);
+    else text += `\n${diff}`;
+  }
+  if (left.length) text += `\nAlso changed, too long to show: ${left.join(', ')}`;
+  return [
+    why === 'check'
+      ? 'The work for this goal has already been done, by someone who may have made mistakes. Your task now is to check it and to repair what is wrong. The files contain the changes below.'
+      : `An earlier attempt at this goal stopped before it was finished. ${changes.length ? 'The files contain its changes below. Keep what is right, repair what is wrong and finish the rest.' : 'It changed nothing yet.'} Work in small steps and do not think for long before you act.`,
+    '1. Read the goal again, and the comments and documents that say how the code must behave. Take every rule in them one by one, and find the code that fulfils it. Read whole functions, not only the changed lines.',
+    '2. Search the project for places the change forgot: other uses of what was renamed, removed or changed, and imports that are no longer used.',
+    commands
+      ? '3. Run one script with run_command that tries every rule, with ordinary and with unusual input: empty, zero, negative, very large, repeated, exactly on a limit, several at the same time. Take the expected results from the goal and the documents, not from the code. Do not save this script in the project.'
+      : '3. Go through every rule in your head with ordinary and with unusual input: empty, zero, negative, very large, repeated, exactly on a limit, several at the same time.',
+    '4. Repair real mistakes with small edits. Leave correct work as it is: no restyling, no extra features.',
+    '5. Answer in a few sentences: what you found and changed, or that you found no mistakes. Name what you could not check.',
+    ...(declined.length ? [`The operator declined some changes. Do not propose them again, and follow the reasons:\n${declined.map((d) => `- ${d}`).join('\n')}`] : []),
+    ...(text.trim() ? [wrapUntrusted('changes-so-far', redactSecrets(text.trim()).text)] : []),
+  ].join('\n');
+}
 
 /** @param {boolean} commands whether run_command is available @param project approved notes, and the test command that runs by itself */
 export const agentPrompt = (commands, /** @type {{ notes?: string|null, tests?: string|null }} */ project = {}) => [
@@ -94,6 +140,8 @@ export class AgentSession {
    *   consent: import('../security/consent.mjs').ConsentLedger, approve: Approver,
    *   commands?: import('./commands.mjs').CommandClient|null, approveCommand?: (command: string, signal: AbortSignal) => Promise<Decision>,
    *   project?: () => { notes: string|null, tests: string|null },
+   *   check?: () => boolean, whether to look at the work again with a fresh context; off if not given
+   *   onPass?: (why: 'check'|'continue') => void,
    *   onTests?: (when: 'before'|'after', r: import('./commands.mjs').CommandResult) => void,
    *   onResult?: (summary: string, r: import('./commands.mjs').CommandResult) => void,
    *   onTool?: (name: string, args: any) => void, contextTokens: number, reasoning?: 'auto'|'on'|'off',
@@ -132,8 +180,46 @@ export class AgentSession {
     return r;
   }
 
-  /** @param {string} goal @param {AbortSignal} [signal] */
+  /**
+   * Do one task. With `check`, finished work is looked at again and work that stopped halfway is continued, each time
+   * with a fresh context and the same approvals, sandbox and limits as any other task.
+   * @param {string} goal @param {AbortSignal} [signal]
+   */
   async run(goal, signal) {
+    const from = this.changes.length;
+    /** @type {string[]} */
+    const declined = [];
+    let last = await this.attempt(goal, signal, { declined });
+    let done = last.status === 'completed' ? last : null;
+    let answer = last.answer;
+    let { usage, tests } = last;
+    for (let extra = 0, seen = from; extra < MAX_EXTRA_PASSES && this.o.check?.() && !signal?.aborted; extra += 1) {
+      const why = stoppedHalfway(last) ? 'continue' : last.status === 'completed' && this.changes.slice(seen).some(isCode) ? 'check' : null;
+      if (!why) break;
+      seen = this.changes.length;
+      this.o.onPass?.(why);
+      const look = freshLook(why, this.changes.slice(from), declined, Boolean(this.o.commands));
+      last = await this.attempt(goal, signal, { declined, look, before: tests?.before ?? null });
+      if (last.status === 'completed') {
+        answer = done && answer ? `${answer}\n\nSecond look: ${last.answer}` : last.answer;
+        done = last;
+      } else if (done) answer = `${answer}\n\nSecond look: not finished (${last.reason}).`;
+      usage = Object.fromEntries(Object.entries(usage).map(([k, v]) => [k, typeof v === 'number' ? v + (/** @type {any} */ (last.usage)[k] ?? 0) : v]));
+      tests = last.tests ?? tests;
+    }
+    const files = [...new Set(this.changes.slice(from).flatMap((c) => (c.to ? [c.rel, c.to] : [c.rel])))];
+    // Stopping the second look does not undo finished work, but the operator who stops it wants the task to end.
+    const end = done && last.status !== 'cancelled' ? done : last;
+    this.history.push({ goal, answer: end.status === 'completed' ? answer : `(stopped: ${end.status}, ${end.reason})`, files });
+    return { ...end, answer: end.status === 'completed' ? answer : end.answer, usage, files, tests };
+  }
+
+  /**
+   * One pass over a task, with a context of its own.
+   * @param {string} goal @param {AbortSignal|undefined} signal
+   * @param {{ declined: string[], look?: string, before?: 'pass'|'fail'|null }} pass
+   */
+  async attempt(goal, signal, pass) {
     this.tasks += 1;
     const { provider, profile } = this.o.createProvider();
     const evidence = this.o.createEvidence(this.tasks);
@@ -151,7 +237,7 @@ export class AgentSession {
     let tested = this.changes.length;
     let rounds = 0;
     /** @type {'pass'|'fail'|null} */
-    let before = null;
+    let before = pass.before ?? null;
     /** @type {'pass'|'fail'|null} */
     let after = null;
     const testNow = async (/** @type {'before'|'after'} */ when, /** @type {number} */ step, /** @type {AbortSignal} */ stop) => {
@@ -172,7 +258,7 @@ export class AgentSession {
         registry: new Map([...createToolRegistry(), ...[readLines, searchAny, ...EDIT_TOOLS, ...(commands ? [runCommandTool] : [])].map((t) => /** @type {const} */ ([t.name, t]))]),
         allowedTools: new Set([...READ_TOOLS, ...EDIT_TOOL_NAMES, ...(commands ? ['run_command'] : [])]),
         systemPrompt: agentPrompt(Boolean(commands), { notes: project.notes && redactSecrets(project.notes).text, tests }),
-        sessionContext: this.digest(),
+        sessionContext: [this.digest(), pass.look].filter(Boolean).join('\n\n'),
         toolContext: { approvals, changes: this.changes, commands, commandApprovals },
         maxInvalidToolRepairs: 4,
         // The size of the messages is an estimate, hence the margin: some servers refuse a request that could exceed the context.
@@ -217,6 +303,7 @@ export class AgentSession {
             if (stop.aborted) return null;
           }
           const d = await this.o.approve(c, stop);
+          if (!d.approve) pass.declined.push(`${c.kind} ${c.rel}${d.reason ? `: ${d.reason}` : ''}`);
           if (!d.approve) return { rule: 'operator-declined', message: `NOT APPLIED: the operator declined this change to ${c.rel}.${d.reason ? ` Reason: ${d.reason}` : ''}` };
           approvals.add(c.key);
           seen.clear(); // files are about to change
@@ -247,7 +334,6 @@ export class AgentSession {
     });
     const files = [...new Set(this.changes.slice(from).flatMap((c) => (c.to ? [c.rel, c.to] : [c.rel])))];
     const answer = result.result?.report ?? '';
-    this.history.push({ goal, answer: answer || `(stopped: ${result.status}, ${result.reason})`, files });
     return { ...result, answer, files, tests: tests && files.length ? { before, after } : null };
   }
 

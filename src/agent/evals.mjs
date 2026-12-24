@@ -42,7 +42,7 @@ export function placeCheck(tasksDir, id, dir, answer) {
 /**
  * @param {{ tasksDir: string, workDir: string, sessionDir: string, client: import('./commands.mjs').CommandClient, say: (s: string) => void,
  *   signal: AbortSignal, model: string, policy: any, policyHash: string, clock: any, consent: any, createProvider: any,
- *   contextTokens: number, reasoning: 'auto'|'on'|'off' }} o
+ *   contextTokens: number, reasoning: 'auto'|'on'|'off', check?: boolean }} o
  */
 export async function runEvals(o) {
   let tasks = loadTasks(o.tasksDir);
@@ -63,7 +63,8 @@ export async function runEvals(o) {
     const commands = /** @type {any} */ ({ start: (/** @type {string} */ c) => o.client.start(inTask(c)), wait: o.client.wait.bind(o.client) });
     const session = new AgentSession({
       workspace, policy: o.policy, policyHash: o.policyHash, createProvider: o.createProvider, consent: o.consent, contextTokens: o.contextTokens, reasoning: o.reasoning, commands,
-      createEvidence: () => new EvidenceLog({ dir: path.join(o.sessionDir, `eval-${t.id}`), clock: o.clock, runId: newRunId() }),
+      check: () => o.check !== false,
+      createEvidence: (n) => new EvidenceLog({ dir: path.join(o.sessionDir, `eval-${t.id}${n > 1 ? `-${n}` : ''}`), clock: o.clock, runId: newRunId() }),
       permissionModel: true, confinement: { mode: 'permission-model', source: 'node --permission' },
       approve: async () => ({ approve: true, source: 'auto' }),
       approveCommand: async () => ({ approve: true, source: 'auto' }),
@@ -81,12 +82,12 @@ export async function runEvals(o) {
     placeCheck(o.tasksDir, t.id, path.join(o.client.dir, 'scratch', name), r.answer);
     const check = await o.client.wait(o.client.start(inTask(`node --test "$TMPDIR/${name}/check.mjs"`)), o.signal);
     const pass = r.status === 'completed' && check.exit_code === 0;
-    rows.push({ id: t.id, tests: t.tests, pass, status: r.status, reason: r.reason, seconds: Math.round(seconds * 10) / 10, steps: r.usage.steps, tool_calls: r.usage.tool_calls, files: r.files, check: pass ? '' : check.output.slice(0, 4000) });
-    o.say(`  ${pass ? 'PASS' : 'FAIL'}  ${t.id.padEnd(22)} ${seconds.toFixed(1).padStart(6)}s  ${String(r.usage.steps).padStart(2)} steps  ${t.tests}${r.status === 'completed' ? '' : `  (${r.status}: ${r.reason})`}`);
+    rows.push({ id: t.id, tests: t.tests, pass, status: r.status, reason: r.reason, seconds: Math.round(seconds * 10) / 10, passes: session.tasks, steps: r.usage.steps, tool_calls: r.usage.tool_calls, files: r.files, check: pass ? '' : check.output.slice(0, 4000) });
+    o.say(`  ${pass ? 'PASS' : 'FAIL'}  ${t.id.padEnd(22)} ${seconds.toFixed(1).padStart(6)}s  ${String(r.usage.steps).padStart(2)} steps  ${session.tasks > 1 ? `${session.tasks} passes  ` : ''}${t.tests}${r.status === 'completed' ? '' : `  (${r.status}: ${r.reason})`}`);
   }
   const passed = rows.filter((r) => r.pass).length;
   const total = rows.reduce((n, r) => n + r.seconds, 0);
-  const report = { schema: 'tantular-coder.eval/1', set: path.basename(o.tasksDir), model: o.model, finished_at: o.clock.nowIso(), context_tokens: o.contextTokens, reasoning: o.reasoning, passed, total: tasks.length, ran: rows.length, seconds: Math.round(total), tasks: rows };
+  const report = { schema: 'tantular-coder.eval/1', set: path.basename(o.tasksDir), model: o.model, finished_at: o.clock.nowIso(), context_tokens: o.contextTokens, reasoning: o.reasoning, check: o.check !== false, passed, total: tasks.length, ran: rows.length, seconds: Math.round(total), tasks: rows };
   const file = path.join(o.sessionDir, 'eval.json');
   writeFileSync(file, `${JSON.stringify(report, null, 2)}\n`, { mode: 0o600 });
   o.say(`\nScore: ${passed} of ${tasks.length}${rows.length < tasks.length ? ` (stopped after ${rows.length})` : ''}, ${Math.round(total)}s in total`);

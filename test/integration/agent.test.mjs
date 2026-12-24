@@ -37,6 +37,7 @@ function setup(o = {}) {
   const w = makeWorkspace(o.files ?? FILES);
   const workspace = Workspace.open(w.root);
   const clock = createClock({ fixedIso: '2026-01-01T00:00:00.000Z' });
+  const passes = [];
   const { policy, hash } = loadPolicy();
   const base = tempDir('tc-agent-ev-');
   const asked = [];
@@ -44,7 +45,7 @@ function setup(o = {}) {
   const logs = [];
   const scripts = [...(o.scripts ?? [])];
   const session = new AgentSession({
-    workspace, policy, policyHash: hash, consent: new ConsentLedger(clock), contextTokens: 32768, budgets: o.budgets, deterministic: true,
+    workspace, policy, policyHash: hash, consent: new ConsentLedger(clock), contextTokens: 32768, budgets: o.budgets, deterministic: true, check: () => o.check ?? false, onPass: (why) => passes.push(why),
     createProvider: () => {
       const provider = new MockProvider({ script: scripts.shift() ?? [] });
       providers.push(provider);
@@ -60,7 +61,7 @@ function setup(o = {}) {
       return o.approve ? o.approve(c, { root: w.root, signal }) : { approve: true, source: 'operator' };
     },
   });
-  return { ...w, workspace, session, asked, providers, logs, read: (f) => readFileSync(path.join(w.root, f), 'utf8') };
+  return { ...w, workspace, session, passes, asked, providers, logs, read: (f) => readFileSync(path.join(w.root, f), 'utf8') };
 }
 const ctxOf = (s) => ({ workspace: s.workspace, changes: [], approvals: new Set() });
 const rule = (r) => (e) => e.rule === r || e.code === r;
@@ -511,6 +512,97 @@ test('launcher: setup refuses an unencrypted internet address before it asks for
     assert.match(r.stderr, /unencrypted|credentials/, a);
   }
   for (const a of ['http://127.0.0.1:11435', 'https://gpu.example.com/v1']) assert.match(setupWith(a).calls, /^curl /, a);
+});
+
+test('agent: finished work is checked with a fresh context, and what the check repairs is checked once more', async () => {
+  const wrong = { ...FIX, replace: 'return a * b;' };
+  const s = setup({ check: true, scripts: [
+    [call('edit_file', wrong), say('Fixed, secret reasoning.')],
+    [call('read_file', { path: 'src/math.js' }), call('edit_file', { path: 'src/math.js', find: 'a * b', replace: 'a + b' }), say('It multiplied; now it adds.')],
+    [say('No mistakes found.')],
+  ] });
+  try {
+    const r = await s.session.run('make add return the sum');
+    assert.deepEqual([r.status, r.files, s.passes], ['completed', ['src/math.js'], ['check', 'check']]);
+    assert.equal(r.answer, 'Fixed, secret reasoning.\n\nSecond look: It multiplied; now it adds.\n\nSecond look: No mistakes found.');
+    assert.match(s.read('src/math.js'), /a \+ b/);
+    const [first, second, third] = s.providers.map((p) => p.requests[0].messages);
+    assert.equal(second.length, 1, 'a new conversation');
+    assert.match(second[0].content, /Operator goal:\nmake add return the sum\n/);
+    assert.match(second[0].content, /-  return a - b;\n\+  return a \* b;/);
+    assert.ok(!second[0].content.includes('secret reasoning'));
+    assert.match(third[0].content, /-  return a - b;\n\+  return a \+ b;/, 'the net change');
+    assert.ok(!first[0].content.includes('Your task now is to check'));
+    assert.equal(r.usage.steps, 6);
+    assert.equal(s.session.history.length, 1);
+    assert.equal(s.logs.length, 3);
+    for (const l of s.logs) assert.equal(verifyEvidenceDir(l.dir).ok, true);
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('agent: nothing to check after an answer, after /check off, or when only declined', async () => {
+  for (const [o, scripts] of /** @type {any[]} */ ([
+    [{ check: true }, [[say('It adds.')]]],
+    [{ check: false }, [[call('edit_file', FIX), say('Done.')]]],
+    [{ check: true, approve: () => ({ approve: false }) }, [[call('edit_file', FIX), say('Declined.')]]],
+  ])) {
+    const s = setup({ ...o, scripts });
+    try {
+      assert.equal((await s.session.run('x')).status, 'completed');
+      assert.deepEqual([s.passes, s.providers.length], [[], 1]);
+    } finally {
+      s.cleanup();
+    }
+  }
+});
+
+test('agent: the check knows what the operator declined, and asks for approval like any other task', async () => {
+  let n = 0;
+  const s = setup({ check: true, approve: (c) => ({ approve: (n += 1) === 1, reason: 'keep the name' }), scripts: [
+    [call('edit_file', FIX), call('edit_file', { path: 'README.md', find: '# demo', replace: '# other' }), say('Done.')],
+    [call('edit_file', { path: 'README.md', find: '# demo', replace: '# third' }), say('Checked.')],
+  ] });
+  try {
+    const r = await s.session.run('fix add');
+    assert.equal(r.status, 'completed');
+    assert.equal(s.asked.length, 3);
+    assert.equal(s.read('README.md'), '# demo\n');
+    assert.match(s.providers[1].requests[0].messages[0].content, /declined some changes[^]*- edit README\.md: keep the name/);
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('agent: work that stopped halfway goes on with a fresh context, at most twice; a stop by the operator does not', async () => {
+  const empty = { response: { content: '', reasoningText: 'hmm', finishReason: 'stop' } };
+  const s = setup({ check: true, scripts: [[call('edit_file', FIX), empty, empty], [say('Finished.')], [empty, empty], [empty, empty], [empty, empty]] });
+  try {
+    const r = await s.session.run('fix add');
+    assert.deepEqual([r.status, r.answer, r.files, s.passes], ['completed', 'Finished.', ['src/math.js'], ['continue']]);
+    assert.match(s.providers[1].requests[0].messages[0].content, /stopped before it was finished[^]*return a \+ b;/);
+    const again = await s.session.run('and more');
+    assert.deepEqual([again.status, again.reason, s.passes.length], ['failed', 'empty_response', 3]);
+  } finally {
+    s.cleanup();
+  }
+  const done = setup({ check: true, scripts: [[call('edit_file', FIX), say('Done.')], [empty, empty], [empty, empty]] });
+  try {
+    const r = await done.session.run('fix add');
+    assert.deepEqual([r.status, done.passes], ['completed', ['check', 'continue']]);
+    assert.match(r.answer, /^Done\.\n\nSecond look: not finished/);
+  } finally {
+    done.cleanup();
+  }
+  const stop = new AbortController();
+  const c = setup({ check: true, approve: () => { stop.abort(new Error('interrupted')); return { approve: true, source: 'operator' }; }, scripts: [[call('edit_file', FIX), say('Done.')]] });
+  try {
+    await c.session.run('fix add', stop.signal);
+    assert.deepEqual(c.passes, []);
+  } finally {
+    c.cleanup();
+  }
 });
 
 test('agent: an empty reply is not answered with the same request', async () => {

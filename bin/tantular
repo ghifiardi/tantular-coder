@@ -64,6 +64,7 @@ while [ $# -gt 0 ]; do
     -h|--help) exec "$node" "$install/bin/tantular-agent.mjs" --help ;;
     --helium) helium=1; shift ;;
     --hosted) hosted=1; shift ;;
+    --no-check) args+=(--no-check); shift ;;
     --eval) eval=1; args+=(--eval); shift ;;
     --eval-hard) eval=1; tasks=hard; args+=(--eval-hard); shift ;;
     --setup-hosted) setup_hosted; exit 0 ;;
