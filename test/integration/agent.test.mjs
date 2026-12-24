@@ -2,6 +2,7 @@
 // workspaces, and launcher checks that stop before any provider is contacted.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, statSync, chmodSync, symlinkSync, writeFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
@@ -545,6 +546,43 @@ test('launcher: setup downloads a local model only after a yes, tries it and rem
   assert.deepEqual([silent.status, silent.saved], [1, '']);
   assert.match(run('', { running: false }).stderr, /not running/);
   if (!existsSync('/usr/bin/ollama')) assert.match(run('', { ollama: false }).stderr, /ollama\.com\/download/);
+});
+
+test('launcher: setup installs the verified Node.js for itself only after a yes, and only if the checksum matches', () => {
+  const want = 'v22.24.0';
+  const name = `node-${want}-darwin-arm64`;
+  const run = (answers, { have = 'v26.1.0', broken = false } = {}) => {
+    const home = tempDir('tc-agent-home-');
+    const bin = path.join(home, 'bin');
+    const fake = (f, body) => { mkdirSync(path.dirname(f), { recursive: true }); writeFileSync(f, `#!/bin/bash\n${body}\n`); chmodSync(f, 0o755); };
+    fake(path.join(home, 'site', name, 'bin', 'node'), `[ "$1" = -v ] && echo ${want}`);
+    const packed = path.join(home, `${name}.tar.gz`);
+    assert.equal(spawnSync('/usr/bin/tar', ['czf', packed, '-C', path.join(home, 'site'), name]).status, 0);
+    const sum = createHash('sha256').update(readFileSync(packed)).digest('hex');
+    writeFileSync(path.join(home, 'sums'), `${broken ? '0'.repeat(64) : sum}  ${name}.tar.gz\n${sum}  other-${name}.tar.gz\n`);
+    fake(path.join(bin, 'uname'), '[ "$1" = -m ] && echo arm64 || echo Darwin');
+    if (have) fake(path.join(bin, 'node'), `[ "$1" = -v ] && echo ${have}`);
+    fake(path.join(bin, 'curl'), `echo "$*" >> "$HOME/calls"; while [ $# -gt 1 ]; do [ "$1" = -o ] && out="$2"; shift; done; case "$1" in *.tar.gz) cp "$HOME/${name}.tar.gz" "$out" ;; *SHASUMS256.txt) cp "$HOME/sums" "$out" ;; *) exit 1 ;; esac`);
+    fake(path.join(bin, 'ollama'), 'exit 0'); // setup then stops, because the server does not answer
+    const r = spawnSync('/bin/bash', [path.join(ROOT, 'bin', 'tantular'), 'setup'], { env: { HOME: home, PATH: `${bin}:/usr/bin:/bin` }, encoding: 'utf8', input: answers });
+    const own = path.join(home, '.tantular-coder');
+    return { ...r, installed: existsSync(path.join(own, 'node', 'bin', 'node')), left: existsSync(own) ? readdirSync(own) : [], calls: existsSync(path.join(home, 'calls')) ? readFileSync(path.join(home, 'calls'), 'utf8') : '' };
+  };
+  const ok = run('y\n');
+  assert.match(ok.stdout, /needs Node\.js v22\.24\.0; this is v26\.1\.0[^]*is ready/);
+  assert.match(ok.stderr, /not running/, 'goes on to the model');
+  assert.deepEqual([ok.installed, ok.left], [true, ['node']]);
+  assert.match(ok.calls, /https:\/\/nodejs\.org\/dist\/v22\.24\.0\/node-v22\.24\.0-darwin-arm64\.tar\.gz/);
+  const no = run('n\n');
+  assert.deepEqual([no.status, no.installed, no.calls], [2, false, '']);
+  const bad = run('y\n', { broken: true });
+  assert.deepEqual([bad.status, bad.installed, bad.left], [1, false, []]);
+  assert.match(bad.stderr, /did not match/);
+  const older = run('n\n', { have: 'v22.17.0' });
+  assert.match(older.stdout, /works, but it misses later security fixes/);
+  assert.match(older.stderr, /not running/, 'an older supported version may go on');
+  const newest = run('', { have: want });
+  assert.doesNotMatch(newest.stdout, /Node/);
 });
 
 test('agent: finished work is checked with a fresh context, and what the check repairs is checked once more', async () => {

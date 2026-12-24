@@ -11,7 +11,10 @@ while [ -L "$self" ]; do
   case "$self" in /*) ;; *) self="$dir/$self" ;; esac
 done
 install="$(cd -P "$(dirname "$self")/.." && pwd)"
-node="${TANTULAR_NODE:-node}"
+own_node="$HOME/.tantular-coder/node" # put there by "tantular setup"; used for Tantular Coder only
+if [ -n "${TANTULAR_NODE:-}" ]; then node="$TANTULAR_NODE"
+elif [ -x "$own_node/bin/node" ]; then node="$own_node/bin/node"
+else node=node; fi
 conf="$HOME/.tantular-coder/hosted.conf"
 local_conf="$HOME/.tantular-coder/local.conf"
 keychain="tantular-hosted"
@@ -51,12 +54,57 @@ setup_hosted() {
   echo "Saved. Start with: tantular . --hosted"
 }
 
+# The confinement is verified for exact Node.js versions only (the first one listed is the newest), and the agent
+# refuses to start on any other. Offer that version for Tantular Coder alone, from nodejs.org, checked against the
+# published SHA-256 list. The Node.js that other programs use is not touched.
+setup_node() {
+  local supported want have name url tmp n
+  supported="$(sed -n "s/^export const SUPPORTED_NODE_VERSIONS = \\[\\(.*\\)\\];/\\1/p" "$install/src/security/permission-boundary.mjs" | tr -d "',")"
+  want="${supported%% *}"
+  have="$("$node" -v 2>/dev/null || true)"
+  [ "$have" != "$want" ] || return 0
+  case " $supported " in
+    *" ${have:-none} "*) echo "Your Node.js $have works, but it misses later security fixes." ;;
+    *) echo "Tantular Coder needs Node.js $want${have:+; this is $have}." ;;
+  esac
+  if [ -n "${TANTULAR_NODE:-}" ]; then echo "TANTULAR_NODE chooses that version. Change or unset it." >&2; else
+    case "$(uname) $(uname -m)" in
+      "Darwin arm64") name="node-$want-darwin-arm64" ;;
+      "Darwin x86_64") name="node-$want-darwin-x64" ;;
+      "Linux x86_64") name="node-$want-linux-x64" ;;
+      "Linux aarch64") name="node-$want-linux-arm64" ;;
+      *) echo "error: get it from https://nodejs.org/download/release/$want/" >&2; exit 2 ;;
+    esac
+    read -r -p "Download $want from nodejs.org, for Tantular Coder only (about 50 MB)? [y/N] " n
+    case "$n" in [yY]*)
+      url="https://nodejs.org/dist/$want"
+      mkdir -p "$HOME/.tantular-coder"
+      tmp="$(mktemp -d "$HOME/.tantular-coder/node-download-XXXXXX")"
+      if curl -fsSL --proto '=https' -o "$tmp/$name.tar.gz" "$url/$name.tar.gz" \
+        && curl -fsSL --proto '=https' -o "$tmp/sums" "$url/SHASUMS256.txt" \
+        && grep "  $name.tar.gz\$" "$tmp/sums" > "$tmp/sum" \
+        && (cd "$tmp" && { if command -v shasum >/dev/null; then shasum -a 256 -c sum; else sha256sum -c sum; fi; } >/dev/null) \
+        && tar xzf "$tmp/$name.tar.gz" -C "$tmp" && [ "$("$tmp/$name/bin/node" -v)" = "$want" ]; then
+        rm -rf "$own_node"
+        mv "$tmp/$name" "$own_node"
+        rm -rf "$tmp"
+        node="$own_node/bin/node"
+        echo "Node.js $want is ready."
+        return 0
+      fi
+      rm -rf "$tmp"
+      echo "error: the download failed or did not match its published checksum; nothing was installed" >&2; exit 1 ;;
+    esac
+  fi
+  case " $supported " in *" ${have:-none} "*) return 0 ;; esac
+  echo "Without it Tantular Coder cannot start." >&2; exit 2
+}
+
 # Prepare a model that runs on this computer: check Ollama and the memory, download the model after a yes,
 # try it once and remember it as the default. Nothing but the download uses the network.
 setup_local() {
   local api="http://127.0.0.1:11434" mem free best n profile model size need reply
-  # The confinement is verified for exact Node.js versions only; the agent refuses to start on any other.
-  "$node" --input-type=module -e 'const { pathToFileURL } = await import("node:url"); const { SUPPORTED_NODE_VERSIONS: v } = await import(pathToFileURL(process.argv[1]).href); if (!v.includes(process.version)) { console.error(`error: Tantular Coder needs Node.js ${v.join(" or ")}, and this is ${process.version}. Get it from https://nodejs.org/download/release/${v[0]}/`); process.exit(1); }' "$install/src/security/permission-boundary.mjs" || exit 2
+  setup_node
   command -v ollama >/dev/null || {
     echo "Ollama, the free program that runs the model, is not installed." >&2
     echo "Download it from https://ollama.com/download, open it once, then run this setup again." >&2; exit 2; }

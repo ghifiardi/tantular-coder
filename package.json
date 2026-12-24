@@ -1,8 +1,8 @@
 {
   "name": "tantular-coder",
-  "version": "0.2.0-alpha.1",
+  "version": "0.3.0-alpha.1",
   "private": true,
-  "description": "Tantular Coder: a local-first, security-first agentic software engineering engine (Phase 1A, read-only tools, patch proposals only).",
+  "description": "Tantular Coder: a local-first, security-first coding agent for the terminal, and a stricter read-only engine that only proposes patches.",
   "license": "Apache-2.0",
   "type": "module",
   "bin": {

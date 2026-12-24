@@ -1,8 +1,8 @@
 # Coding agent (`bin/tantular`)
 
-**Status:** experimental. Used on small real tasks with a local model and with the owner's own server. The
-automated tests use scripted models only, and Helium has not been tried live with the agent. Measure a model
-with the [coding tasks](#measuring-a-model) before you rely on it.
+**Status:** experimental. Used on real projects by its author, with a local model, a server of his own and Gemini
+Helium. The automated tests use scripted models only. Measure a model with the [coding tasks](#measuring-a-model) before
+you rely on it.
 
 An interactive session that reads a repository and edits it with your approval. The `tantular-coder`
 commands (`analyze`, `plan`, `propose`) are unchanged and stay read-only.
@@ -20,7 +20,7 @@ bin/tantular <folder> -g "Fix the failing date parser" # one task, then exit
 ```
 
 Requires Node v22.24.0 (or v22.17.0, which misses later security fixes): the permission validator is tested on exactly
-these versions. Set `TANTULAR_NODE` to choose a binary, and Ollama for local models. To call it from anywhere, link it into a directory on
+these versions. `tantular setup` can get it for you, or set `TANTULAR_NODE` to choose a binary. Local models need Ollama. To call it from anywhere, link it into a directory on
 your `PATH`, for example `ln -s "$PWD/bin/tantular" /usr/local/bin/tantular`.
 
 The agent can edit, create, move and delete files. Each change is shown as a diff: answer `y`, `n`, or type what to do instead. `/undo` reverts the last
@@ -55,7 +55,10 @@ Approvals are remembered in the newest session folder and carried to the next se
 
 ## Setup
 
-`tantular setup` gets a local model ready. It checks Node.js, [Ollama](https://ollama.com/download) (which you install
+`tantular setup` gets Node.js and a local model ready. If your Node.js is not a version that Tantular Coder is verified
+with, it offers to download that version from nodejs.org, checks it against the published SHA-256 list and keeps it in
+`~/.tantular-coder/node`, for Tantular Coder only; your own Node.js stays as it is, and approved commands such as your tests
+keep using it. Then it checks [Ollama](https://ollama.com/download) (which you install
 yourself) and the memory of your computer, suggests a model, asks before it downloads it, tries it once and
 remembers it as the default. Tantular is Qwen 3.5 with its own instructions, not a newly trained model. The model runs on
 your computer, so your code stays there. A small local model makes more mistakes than a large one: see

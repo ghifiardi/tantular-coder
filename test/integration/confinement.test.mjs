@@ -121,7 +121,7 @@ test('permission model active: confined run succeeds; evidence and manifest reco
     assert.equal(events.find((e) => e.type === 'run.started').data.execution_confinement, 'permission-model');
     assert.equal(events.some((e) => e.type === 'security.exception'), false);
     const m = readManifest(ev);
-    assert.equal(m.tantular_coder_version, '0.2.0-alpha.1');
+    assert.equal(m.tantular_coder_version, '0.3.0-alpha.1');
     assert.equal(m.permission_model_active, true);
     assert.deepEqual(m.execution_confinement, { mode: 'permission-model', source: 'node --permission', security_exception: false, declared_by: 'caller', verified_by_engine: false });
     assert.equal(hashTree(w.root), before);

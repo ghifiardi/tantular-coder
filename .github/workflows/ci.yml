@@ -23,13 +23,14 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
+        node: ["22.24.0", "22.17.0"]  # the versions in SUPPORTED_NODE_VERSIONS
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (node24 runtime)
         with:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0 (node24 runtime)
         with:
-          node-version: "22.17.0"  # application test runtime (unchanged)
+          node-version: ${{ matrix.node }}
           package-manager-cache: false  # zero-dependency project: never cache or restore package state
       - name: Syntax check (CLI entry)
         run: node --check bin/tantular-coder.mjs
