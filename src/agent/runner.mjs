@@ -100,7 +100,9 @@ export function runCommand(places, command, o) {
     let cancelled = false;
     // Only these variables: tokens in the operator's environment never reach a command.
     const env = { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: places.scratch, TMPDIR: places.scratch, TMPPREFIX: path.join(places.scratch, 'zsh'), LANG: process.env.LANG ?? 'en_US.UTF-8', TERM: 'dumb', NO_COLOR: '1', CI: '1', ...o.extraEnv };
-    const child = spawn(file, args, { cwd: places.workspace, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    // Node.js 22.24 hands its own --permission flags on to every child in NODE_OPTIONS. They are meant for this helper: in a
+    // command they would only stop Node.js from reading the project. What limits a command is the sandbox.
+    const child = spawn('/usr/bin/env', ['-u', 'NODE_OPTIONS', file, ...args], { cwd: places.workspace, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
     const killGroup = () => {
       try {
         if (child.pid) process.kill(-child.pid, 'SIGKILL');
