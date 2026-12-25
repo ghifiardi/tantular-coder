@@ -1,7 +1,7 @@
 // @ts-check
 import os from 'node:os';
 
-export const TANTULAR_CODER_VERSION = '0.3.0-alpha.2';
+export const TANTULAR_CODER_VERSION = '0.3.0-alpha.3';
 
 /**
  * The manifest's `evidence_location` record (Phase 1B H02), shared by every manifest writer (model

@@ -2,9 +2,11 @@
 // is tested on macOS only; elsewhere a pass-through wrapper stands in, which the startup check must refuse.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { makeWorkspace, tempDir, CANARY } from '../helpers/fs.mjs';
 import { deniedPathRule } from '../../src/security/redaction/path-denylist.mjs';
 import { serveCommands, sandboxProblem, runCommand, macSandbox, SANDBOX_PROFILE, SECRET_PATHS } from '../../src/agent/runner.mjs';
@@ -208,6 +210,23 @@ test('commands: the startup check refuses a sandbox that does not hold, or does 
     assert.match(String(await sandboxProblem(w.p, () => ({ file: '/nonexistent/sandbox', args: [] }))), /did not start/);
     await serveCommands({ workspace: w.root, dir: w.p.dir, wrap: open, stopped: () => false });
     assert.match(String(await new CommandClient(w.p.dir).problem()), /private files/);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('commands: a helper confined as bin/tantular confines it does not pass its own limits on to Node.js in a command', () => {
+  const w = places({ 'a.test.js': "require('node:test')('ok', () => { require('node:fs').readFileSync('a.test.js'); });\n" });
+  try {
+    const runner = fileURLToPath(new URL('../../src/agent/runner.mjs', import.meta.url));
+    const script = `const { runCommand } = await import(${JSON.stringify(pathToFileURL(runner).href)});
+      const open = (p, s) => ({ file: '/bin/bash', args: ['--noprofile', '--norc', '-c', s] });
+      console.log(JSON.stringify(await runCommand(${JSON.stringify(w.p)}, ${JSON.stringify(`echo "options=[$NODE_OPTIONS]"; '${process.execPath}' --test`)}, { wrap: open })));`;
+    const r = spawnSync(process.execPath, ['--permission', '--allow-child-process', `--allow-fs-read=${path.dirname(path.dirname(path.dirname(runner)))}`, `--allow-fs-read=${w.p.dir}`, `--allow-fs-write=${w.p.dir}`, '--input-type=module', '-e', script], { encoding: 'utf8', env: { PATH: process.env.PATH } });
+    assert.equal(r.status, 0, r.stderr);
+    const done = JSON.parse(r.stdout);
+    assert.match(done.output, /options=\[\]/);
+    assert.equal(done.exit_code, 0, done.output);
   } finally {
     w.cleanup();
   }
