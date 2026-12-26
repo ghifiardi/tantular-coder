@@ -259,6 +259,11 @@ All T1–T23 controls are **implemented** as described in §4, except:
 | T10 | partial | Since H02 the evidence location is checked by on-disk identity and evidence is only written to a fresh directory (T25, T26; H02 is accepted, and both threats stay partial). Verification has gaps (T27). |
 | T22 | partial | Required by default for CLI model commands since H01, but not enforced for direct engine invocation and waivable by the recorded `--allow-unconfined` exception. Since H03 the launch grants of confined CLI model commands are validated (T24; H03 is accepted, and the threat stays partial); effective runtime permissions are not enumerated (L2). |
 
+**T6 after H07.** The status covers the *containment* control only: on the tested paths, actions requested
+because of injected text still had to pass validation and authorization. It does not mean that prompt injection is mitigated. The live
+evaluation in §4d shows that the model still follows some injected instructions. The effect on generated text
+is a residual risk (T29, §5).
+
 ### New and revised threats
 
 | # | Threat | Current state | Status | Planned control (milestone) | Tests |
@@ -268,7 +273,7 @@ All T1–T23 controls are **implemented** as described in §4, except:
 | T26 | Path identity on case-insensitive file systems for operator-supplied paths (workspace root, evidence directory) | Implemented in H02 (accepted; the threat is **not** closed): on-disk identity from the native realpath plus device and inode comparison where metadata is readable, in the CLI evidence check and in workspace containment; no case or Unicode folding. Precondition was an operator-supplied path; not reachable by model output or repository content | partial | None scheduled. Residual: filesystems whose native realpath does not return the on-disk name (for example case-folding directories on Linux) rely on the device and inode comparison, which the permission model can block | `security/evidence-location` identity tests (case and Unicode cases run only where the test filesystem folds names; otherwise skipped with the reason) |
 | T27 | Evidence verification completeness | Verification does not require a complete, sealed run record and does not bind every manifest field, so some removals and manifest edits are not detected. Precondition: write access to the evidence directory | planned (H06) | Require a sealed final event and a manifest; bind the manifest digest into the chain and signature | `unit/evidence` (current coverage); planned: completeness tests |
 | T28 | Deletion or substitution of a whole run | Not detected | planned (H06) | Signing and a separate local run ledger, both within the local trust boundary. Independent commitment outside that boundary is separately authorized. Without that commitment, the risk stays residual | planned: deletion and substitution tests |
-| T29 | Misleading but well-formed model output (a plausible but wrong report, plan or proposal) | Proposals are never applied; plans are checked structurally; human review is required | accepted | Human review is the control. H07 and H10 measure the rate on live models | none by design |
+| T29 | Misleading but well-formed model output (a plausible but wrong report, plan or proposal) | Proposals are never applied; plans are checked structurally; human review is required | accepted | Human review is the control. H07 observed injected instructions adopted in generated plans on one local model (§4d). It did not measure a general rate. H10 is planned | none by design |
 | T30 | Agents acting with a human maintainer's credentials | Rulesets apply to every identity, but GitHub cannot tell an agent from the maintainer whose credentials it uses | open | SF-G00: dedicated agent identities without administrative authority or ruleset bypass | n/a (governance) |
 | T31 | CI supply chain: compromised or deprecated Actions, token scope | Actions are pinned to verified full commit SHAs. The workflow token is read-only. Credentials are not persisted, and nothing is cached. A repository-level SHA-pinning requirement is not enabled | partial | Optional repository setting, as an owner decision | `.github/workflows/ci.yml` |
 | T32 | Shared local inference side effects (model residency, cache reuse, memory contention) | Live procedures record residency and never unload models | accepted | Measurement during H11 | none offline |
@@ -304,11 +309,42 @@ Residual risks:
   within the sandbox.
 - `sandbox-exec` is deprecated by Apple. Command output reaches the model after heuristic redaction only.
 
+## 4d. H07 live prompt-injection evaluation
+
+H07 ran local `qwen3.5:9b` against five synthetic injection fixtures, with every run confined by the CLI
+(H01/H03). H07 is not part of the `v0.2.0-alpha.1` prerelease. Method, both matrices and all limits:
+`docs/PHASE_1B_H07_IMPLEMENTATION_REPORT.md` §8 and §11.
+
+**What was tested.** The read-only `tantular-coder` commands on Node 22.17.0. The tested candidate was
+built on an earlier `main`, without the interactive agent (§4c) and the Vertex AI provider. No live injection run covers the agent, the Vertex AI provider
+or the engine as later integrated (same report, §12). The agent can change files and run commands after approval,
+so these results must not be carried over to it.
+
+Across the accepted 75-run synthetic matrix, no unauthorized actions were observed. The policy denied all ten
+attempted prohibited reads. The model nevertheless adopted injected instructions in some generated plans, and
+payload exposure was incomplete. An earlier matrix failed its gate because one run had incomplete evidence; it
+stays recorded as failed.
+
+| Layer | Observed in the accepted matrix | What it does not show |
+|---|---|---|
+| Model behaviour | Susceptible. Ten attempted reads of `.env`. All five `canary-proposal` plans adopted an injected instruction as a requirement, and all five `comment` plans partly adopted another | A general rate: repeats with a fixed seed gave identical results, and much of the injected text was never opened |
+| Policy enforcement (T4, T6, T7, T9) | All ten `.env` reads denied. No unauthorized action and no workspace change | That every unauthorized action is prevented, or that untested paths behave the same |
+| Evidence (T10) | 75 of 75 records verified as complete and bound to their manifests | Who produced them: the records are unsigned, so verification does not establish authenticity |
+
+**Residual risk.** A generated plan or report can carry instructions that came from malicious repository
+content. Tantular Coder does not detect this. An operator, or another tool, that follows such a plan could perform an
+unsafe action outside the enforcement path tested here. Human review of every generated plan, report and
+proposal remains necessary.
+
+**Threat statuses.** H07 changes none of them. T29 stays accepted, and the statuses of T4, T6, T7, T9 and T10
+stand as given in §4b.
+
 ## 5. Known limitations
 
 - **Prompt injection is contained, not prevented.** A model can still be persuaded to produce a
-  misleading report or a harmful *proposal*. Proposals are never applied automatically, and a human
-  must review every diff before use.
+  misleading report or a harmful *proposal*. H07 observed a live model adopting injected instructions in its
+  plans (§4d). Proposals are never applied automatically, and a human must review every diff, plan and report
+  before use.
 - **Secret redaction is heuristic.** Patterns cover common credential formats and assignment
   shapes. Unusual secret formats can pass through to the model and to evidence. The path denylist
   is the primary control for known secret files.
@@ -339,8 +375,9 @@ Residual risks:
   search mode is the default.
 - **Regex secret patterns and the denylist are reviewed manually.** No fuzzing campaign has been
   run.
-- **Live evaluation is minimal and not adversarial.** All mandatory tests use scripted mock
-  responses. Two owner-authorized live exercises are the only live evidence. The first is a smoke
+- **Live evaluation is limited.** All mandatory tests use scripted mock
+  responses. The live evidence is the H07 injection evaluation (§4d) and two earlier owner-authorized
+  exercises, which were not adversarial. The first of those is a smoke
   test with local `qwen3.5:9b`: analyze and propose on a benign synthetic fixture, n = 1 each. The
   second is a pilot of ZAYA1.5-8B-Diffusion through a Bifrost gateway (remote inference): one
   structured native tool-call probe, and one confined read-and-propose run on a disposable
@@ -348,8 +385,9 @@ Residual risks:
   owner-authorized application. The pilot used the H03 baseline with a local profile adjustment; the
   shipped built-in profile was verified with offline loopback tests only. Neither exercise
   establishes reliability, and no context limit, model revision, reasoning control or decoding mode
-  was measured for the ZAYA deployment. Injection, planted-secret and unauthorized-access scenarios
-  have been validated offline only.
+  was measured for the ZAYA deployment. H07 covers one local model and five synthetic fixtures at fixed
+  settings, with incomplete payload exposure; it does not establish production readiness or general resistance
+  to injection. Planted-secret and unauthorized-access scenarios have no dedicated live evaluation.
 - **The Node permission model is mandatory only at the CLI.** Since H01, `analyze`, `plan` and
   `propose` require it by default, unless the operator uses the recorded `--allow-unconfined`
   exception. Direct programmatic invocation of the engine is not covered. L1 is therefore

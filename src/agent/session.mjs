@@ -275,7 +275,9 @@ export class AgentSession {
         },
         beforeToolCall: async (call, toolCtx, step) => {
           const stop = toolCtx.budget.signal; // the operator's Ctrl-C and the task's time limit: waiting for an answer counts
+          const { stopRequested } = toolCtx; // also sees time that is spent before the signal could fire
           this.o.onTool?.(call.name, call.arguments);
+          if (stopRequested()) return null; // the engine ends the run: nothing is asked, started or recorded for this call
           if (!EDIT_TOOL_NAMES.has(call.name)) {
             const key = `${call.name} ${canonicalJson(call.arguments)}`;
             if (!seen.has(key)) {
@@ -303,10 +305,13 @@ export class AgentSession {
           }
           if (tests && before === null && isCode(c) && !this.changes.slice(from).some(isCode)) {
             // Know whether the tests passed before the first change, so that old failures are not blamed on it.
-            if (this.tests === null) await testNow('before', step, stop);
+            if (this.tests === null) {
+              if (stopRequested()) return null; // planning the change took time
+              await testNow('before', step, stop);
+            }
             before = this.tests;
-            if (stop.aborted) return null;
           }
+          if (stopRequested()) return null; // planning or the tests took time: too late to ask
           const d = await this.o.approve(c, stop);
           if (!d.approve) pass.declined.push(`${c.kind} ${c.rel}${d.reason ? `: ${d.reason}` : ''}`);
           if (!d.approve) return { rule: 'operator-declined', message: `NOT APPLIED: the operator declined this change to ${c.rel}.${d.reason ? ` Reason: ${d.reason}` : ''}` };

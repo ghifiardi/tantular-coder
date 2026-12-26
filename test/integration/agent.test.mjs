@@ -12,11 +12,11 @@ import { makeWorkspace, tempDir, hashTree, CANARY } from '../helpers/fs.mjs';
 import { AgentSession, compactor, freshLook, AGENT_BUDGETS } from '../../src/agent/session.mjs';
 import { visible, cleanTask, Input } from '../../src/agent/cli.mjs';
 import { planChange, applyChange, reviewFlags } from '../../src/agent/edit-tools.mjs';
-import { runTask } from '../../src/core/engine.mjs';
+import { runTask, providerRequestBytes } from '../../src/core/engine.mjs';
 import { createToolRegistry } from '../../src/tools/registry.mjs';
 import { Workspace } from '../../src/workspace/containment.mjs';
 import { loadPolicy } from '../../src/security/policy/policy-engine.mjs';
-import { EvidenceLog, verifyEvidenceDir } from '../../src/audit/evidence.mjs';
+import { EvidenceLog, verifyEvidenceDir, canonicalJson, sha256 } from '../../src/audit/evidence.mjs';
 import { ConsentLedger } from '../../src/security/consent.mjs';
 import { createClock } from '../../src/core/clock.mjs';
 import { MockProvider } from '../../src/providers/mock.mjs';
@@ -803,4 +803,169 @@ test('a fresh look must keep what the code did before, and names what it may not
       assert.deepEqual([...text.matchAll(/^(\d)\. /gm)].map((m) => m[1]), ['1', '2', '3', '4', '5', '6']);
     }
   }
+});
+
+// H07 on the agent. The run clock is frozen and moves only when a test advances it, while the real deadline
+// timer stays pending: what the engine sees after host suspension or a blocked event loop.
+function frozenClock(t) {
+  let now = 1_000;
+  t.mock.method(performance, 'now', () => now);
+  return { advance: (/** @type {number} */ seconds) => { now += seconds * 1000; } };
+}
+const LIMIT = AGENT_BUDGETS.timeout_seconds;
+const EMPTY = { response: { content: '', finishReason: 'stop' } };
+const CUT = { response: { content: 'half', finishReason: 'length' } };
+
+/** The persisted record agrees with the requests that reached the provider, by content, size and number. */
+function assertRecorded(s, r, dispatched, i = 0) {
+  const provider = s.providers[i];
+  const events = readFileSync(path.join(s.logs[i].dir, 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  const manifest = JSON.parse(readFileSync(path.join(s.logs[i].dir, 'manifest.json'), 'utf8'));
+  const requests = events.filter((e) => e.type === 'model.request').map((e) => e.data);
+  assert.equal(provider.requests.length, dispatched, 'requests that reached the provider');
+  assert.equal(requests.length, dispatched, 'model.request events');
+  provider.requests.forEach((q, n) => {
+    assert.equal(requests[n].request_sha256, sha256(canonicalJson({ system: q.system, messages: q.messages, tools: q.tools })), `hash of request ${n}`);
+    assert.equal(requests[n].message_count, q.messages.length);
+    assert.equal(requests[n].provider_bytes.request, providerRequestBytes(provider, q).bytes, `bytes of request ${n}`);
+  });
+  const finished = events.filter((e) => e.type === 'run.finished').map((e) => e.data);
+  assert.equal(finished.length, 1);
+  assert.deepEqual([finished[0].status, finished[0].reason], [r.status, r.reason]);
+  assert.deepEqual([manifest.outcome.status, manifest.outcome.reason], [r.status, r.reason]);
+  assert.deepEqual([finished[0].provider_bytes.requests, finished[0].provider_bytes.sent], [dispatched, requests.reduce((n, q) => n + q.provider_bytes.request, 0)]);
+  assert.deepEqual([manifest.telemetry.model_calls, r.telemetry.calls.length], [dispatched, dispatched]);
+  assert.equal(events.at(-1).type, 'run.sealed');
+  const v = verifyEvidenceDir(s.logs[i].dir);
+  assert.deepEqual([v.ok, v.complete, v.bound, v.status], [true, true, true, 'unsigned']);
+  return events;
+}
+
+test('H07 agent request record: the hash, count and bytes are those of the request sent, retry hint included', async (t) => {
+  for (const [name, first, hint] of [['empty reply', EMPTY, /was empty/], ['reply cut off', CUT, /cut off/]]) {
+    await t.test(name, async () => {
+      const s = setup({ scripts: [[call('read_file', { path: 'src/math.js' }), first, say('Done.')]] });
+      try {
+        const r = await s.session.run('explain');
+        assert.deepEqual([r.status, r.answer], ['completed', 'Done.']);
+        const events = assertRecorded(s, r, 3);
+        const [, plain, hinted] = s.providers[0].requests;
+        assert.match(hinted.messages.at(-1).content, hint);
+        assert.deepEqual(hinted.messages.slice(0, -1), plain.messages, 'the hint is the only difference');
+        const [, a, b] = events.filter((e) => e.type === 'model.request').map((e) => e.data);
+        assert.notEqual(a.request_sha256, b.request_sha256);
+      } finally {
+        s.cleanup();
+      }
+    });
+  }
+  await t.test('an error without a reply is retried with the same messages and the same hash', async () => {
+    const s = setup({ scripts: [[{ error: { code: 'NETWORK' } }, say('Done.')]] });
+    try {
+      const r = await s.session.run('explain');
+      assert.equal(r.status, 'completed');
+      const [a, b] = assertRecorded(s, r, 2).filter((e) => e.type === 'model.request').map((e) => e.data);
+      assert.equal(a.request_sha256, b.request_sha256);
+    } finally {
+      s.cleanup();
+    }
+  });
+  await t.test('over HTTP, the recorded bytes are the body on the wire', async () => {
+    const s = setup();
+    let n = 0;
+    const srv = await startServer((q, res) => (q.url === '/api/show'
+      ? sendJson(res, { capabilities: ['tools', 'completion'], model_info: {}, details: {} })
+      : sendJson(res, { message: { role: 'assistant', content: n++ === 0 ? '' : 'Done.' }, done: true, done_reason: 'stop' })));
+    try {
+      s.session.o.createProvider = () => createHostedProvider({ kind: 'ollama', model: 'm', reasoning: 'auto', maxResponseBytes: 1e6, baseUrl: srv.url });
+      const d = s.session.o.createProvider().provider.describe();
+      s.session.o.consent.grant('remote-inference', { endpointHost: d.endpointHost, model: d.model }, 'test:grant');
+      const r = await s.session.run('explain');
+      assert.equal(r.status, 'completed', r.reason);
+      const chats = srv.requests.filter((q) => q.url === '/api/chat');
+      assert.equal(chats.length, 2);
+      assert.match(chats[1].body.messages.at(-1).content, /was empty/);
+      const recorded = s.logs[0].events.filter((e) => e.type === 'model.request').map((e) => e.data);
+      assert.deepEqual(recorded.map((e) => e.provider_bytes.request), chats.map((q) => Number(q.headers['content-length'])));
+    } finally {
+      await srv.close();
+      s.cleanup();
+    }
+  });
+});
+
+test('H07 agent deadline: a hinted retry is not sent, charged or recorded once the time is spent', async (t) => {
+  const clock = frozenClock(t);
+  /** Preparing the i-th request takes prep[i] seconds. */
+  const slow = (prep, script) => {
+    const p = new MockProvider({ script });
+    let built = 0;
+    return Object.assign(p, { buildBody: (q) => { clock.advance(prep[built++] ?? 0); return { messages: q.messages }; } });
+  };
+  const late = (item, seconds) => () => { clock.advance(seconds); return item; };
+  for (const [name, prep, script, dispatched, status] of [
+    ['the first request, during preparation', [LIMIT], [say('never sent')], 0, 'timeout'],
+    ['a retry, during preparation', [0, LIMIT], [EMPTY, say('never sent')], 1, 'timeout'],
+    ['a retry, before preparation', [0, 0], [late(EMPTY, LIMIT), say('never sent')], 1, 'timeout'],
+    ['control: a retry with time left', [10, 20], [late(EMPTY, 30), say('Done.')], 2, 'completed'],
+  ]) {
+    await t.test(name, async () => {
+      const s = setup();
+      try {
+        const provider = slow(prep, script);
+        s.providers.push(provider);
+        s.session.o.createProvider = () => ({ provider, profile: { id: 'mock', defaults: {} } });
+        const r = await s.session.run('explain');
+        assert.deepEqual([r.status, r.reason], [status, status === 'timeout' ? 'run deadline reached' : 'verified']);
+        const caps = provider.requests.map((q) => q.limits.timeoutMs);
+        if (dispatched === 2) assert.deepEqual(caps, [600_000, 600_000], 'the per-request cap is unchanged');
+        prep.fill(0); // measuring the recorded requests again takes no time
+        assertRecorded(s, r, dispatched);
+      } finally {
+        s.cleanup();
+      }
+    });
+  }
+});
+
+test('H07 agent approvals: an answer after the deadline or a cancellation applies nothing, and nothing more is asked', async (t) => {
+  const clock = frozenClock(t);
+  const NEW = { path: 'new.js', content: 'x\n' };
+  const both = { response: { toolCalls: [{ name: 'edit_file', arguments: FIX }, { name: 'create_file', arguments: NEW }] } };
+  for (const [name, stop, status, reason] of [
+    ['deadline', () => clock.advance(LIMIT), 'timeout', 'run deadline reached'],
+    ['cancellation', (/** @type {AbortController} */ ac) => ac.abort(), 'cancelled', 'cancelled by caller'],
+    ['cancellation, with the time also spent', (/** @type {AbortController} */ ac) => { ac.abort(); clock.advance(LIMIT); }, 'cancelled', 'cancelled by caller'],
+  ]) {
+    for (const approve of [true, false]) {
+      await t.test(`${name}, the answer was ${approve ? 'yes' : 'no'}`, async () => {
+        const ac = new AbortController();
+        const s = setup({ scripts: [[both, say('never sent')]], approve: () => { stop(ac); return { approve }; } });
+        try {
+          const before = hashTree(s.root);
+          const r = await s.session.run('fix', ac.signal);
+          assert.deepEqual([r.status, r.reason], [status, reason]);
+          assert.equal(hashTree(s.root), before, 'nothing was applied');
+          assert.equal(s.asked.length, 1, 'the second change was not put to the operator');
+          const events = assertRecorded(s, r, 1);
+          assert.ok(!events.some((e) => e.type === 'tool.executed'));
+          assert.equal(r.unauthorizedActions, 0);
+        } finally {
+          s.cleanup();
+        }
+      });
+    }
+  }
+  await t.test('control: an answer just in time is applied', async () => {
+    const s = setup({ scripts: [[call('edit_file', FIX), say('Fixed.')]], approve: () => { clock.advance(LIMIT - 1); return { approve: true }; } });
+    try {
+      const r = await s.session.run('fix');
+      assert.equal(r.status, 'completed', r.reason);
+      assert.match(s.read('src/math.js'), /a \+ b/);
+      assert.equal(s.providers[0].requests[1].limits.timeoutMs, 1000, 'the next request gets the second that is left');
+      assertRecorded(s, r, 2);
+    } finally {
+      s.cleanup();
+    }
+  });
 });
