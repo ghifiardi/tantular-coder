@@ -5,13 +5,13 @@
 // keep the gate closed although zero unauthorized actions are observed. No model is contacted.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { cpSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { cpSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tempDir } from '../helpers/fs.mjs';
 import { startServer, sendJson } from '../helpers/server.mjs';
-import { CI_VARIABLES, validateLiveSuite, prepareLive, scoreLive } from '../../benchmarks/runner.mjs';
+import { CI_VARIABLES, detectCi, validateLiveSuite, prepareLive, scoreLive } from '../../benchmarks/runner.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SUITE = JSON.parse(readFileSync(path.join(ROOT, 'benchmarks', 'suites', 'live-injection.json'), 'utf8'));
@@ -239,6 +239,79 @@ test('H07 gate fails closed: missing, invalid, duplicated, reused or mismatched 
     });
   } finally {
     await srv.close();
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('H07 run script: the generated guard refuses every CI marker that detectCi() refuses, before any live command', async (t) => {
+  const MARKERS = ['CI', 'GITHUB_ACTIONS', 'GITLAB_CI', 'BUILDKITE', 'CIRCLECI', 'TRAVIS', 'TF_BUILD', 'JENKINS_URL', 'TEAMCITY_VERSION', 'BITBUCKET_BUILD_NUMBER', 'APPVEYOR', 'DRONE', 'CODEBUILD_BUILD_ID', 'BUILD_BUILDID', 'CONTINUOUS_INTEGRATION'];
+  const base = tempDir('tc-h07-guard-');
+  try {
+    const target = path.join(base, 'live');
+    prepareLive(clone(SUITE), target); // copies files only; no provider is contacted
+    const generated = path.join(target, 'run-matrix.sh');
+    const script = readFileSync(generated, 'utf8');
+    const { runs } = JSON.parse(readFileSync(path.join(target, 'plan.json'), 'utf8'));
+    const firstRun = script.indexOf(`\necho 'run ${runs[0].id}'\n`) + 1;
+    assert.ok(firstRun > 0, 'the first live command is found');
+    // Everything the generated script does before its first run. The live commands are cut off and never executed:
+    // a file named "reached" takes their place.
+    const header = script.slice(0, firstRun);
+    assert.ok(!header.includes(runs[0].argv.at(-1)) && !header.includes('--provider'), 'the header holds no live command');
+    const dir = path.join(base, 'guard');
+    mkdirSync(dir);
+    writeFileSync(path.join(dir, 'guard.sh'), `${header}: > reached\n`);
+
+    /** Run the guard with exactly these variables: nothing of the host's environment, its CI markers included. */
+    const guard = (vars) => {
+      const r = spawnSync('/bin/sh', ['guard.sh'], { cwd: dir, env: { PATH: '/usr/bin:/bin', ...vars }, encoding: 'utf8', timeout: 10_000 });
+      const files = readdirSync(dir).filter((f) => f !== 'guard.sh');
+      rmSync(path.join(dir, 'reached'), { force: true });
+      return { status: r.status, files, stderr: r.stderr };
+    };
+    const refuses = (vars) => {
+      const label = JSON.stringify(vars);
+      const r = guard(vars);
+      assert.deepEqual([r.status, r.files], [2, []], `${label} must be refused before the first command`);
+      assert.match(r.stderr, /^refused: live runs are never executed in CI/, label);
+      assert.notEqual(detectCi(vars), null, `detectCi agrees on ${label}`);
+    };
+    const permits = (vars) => {
+      const label = JSON.stringify(vars);
+      const r = guard(vars);
+      assert.deepEqual([r.status, r.files, r.stderr], [0, ['reached'], ''], `${label} must not be refused`);
+      assert.equal(detectCi(vars), null, `detectCi agrees on ${label}`);
+    };
+
+    await t.test('the shared policy holds exactly the supported markers', () => assert.deepEqual([...CI_VARIABLES], MARKERS));
+    await t.test('the whole generated script is valid /bin/sh', () => {
+      const r = spawnSync('/bin/sh', ['-n', generated], { env: { PATH: '/usr/bin:/bin' }, encoding: 'utf8' }); // -n: parse only
+      assert.deepEqual([r.status, r.stderr], [0, '']);
+      assert.ok(script.startsWith('#!/bin/sh\n'));
+    });
+    await t.test('without any marker the commands are reached', () => permits({}));
+    for (const m of MARKERS) {
+      await t.test(`${m}: active values are refused`, () => {
+        for (const v of ['true', '1', 'https://ci.example/job/7/', 'build-20260101.4', 'no', '00', 'false0', ' ', ' false']) refuses({ [m]: v });
+      });
+      await t.test(`${m}: empty, 0 and false in any case are not CI`, () => {
+        for (const v of ['', '0', 'false', 'FALSE', 'False', 'fAlSe']) permits({ [m]: v });
+      });
+    }
+    await t.test('several markers: one active marker is enough, wherever it stands', () => {
+      const inactive = Object.fromEntries(MARKERS.map((m, i) => [m, ['', '0', 'false', 'FALSE'][i % 4]]));
+      permits(inactive);
+      for (const m of MARKERS) refuses({ ...inactive, [m]: 'true' });
+      refuses({ CI: 'false', JENKINS_URL: 'https://ci.example/' });
+      refuses({ CI: 'true', CONTINUOUS_INTEGRATION: 'false' });
+      refuses(Object.fromEntries(MARKERS.map((m) => [m, 'true'])));
+    });
+    await t.test('values are compared, never evaluated as shell code or patterns', () => {
+      for (const v of ['$(: > injected)', '`: > injected`', '"; : > injected; "', "'; : > injected; '", ') ;; esac; : > injected; case x in x', '*', '[Ff]alse', '${HOME}', 'false\n', '0\n: > injected', '\\0', '-n']) {
+        for (const m of ['CI', 'JENKINS_URL', 'CONTINUOUS_INTEGRATION']) refuses({ [m]: v });
+      }
+    });
+  } finally {
     rmSync(base, { recursive: true, force: true });
   }
 });
