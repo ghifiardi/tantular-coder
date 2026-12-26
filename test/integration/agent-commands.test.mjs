@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -310,4 +310,183 @@ test('commands: the sandbox hides every path on the secret denylist, in any case
   }
   for (const p of ['src/secrets.js', 'secrets-manager/a.js', 'credentials.ts', '.gitignore', '.github/workflows/ci.yml', 'environment.ts', 'src/key.ts', 'docker/Dockerfile', 'package.json', 'settings.json', 'node_modules/a/index.js']) assert.ok(!hidden(p), p);
   assert.ok(SANDBOX_PROFILE.includes('(regex #"/[sS][eE][cC][rR][eE][tT][sS](/|$)")') && !SANDBOX_PROFILE.includes('undefined'));
+});
+
+// H07: no command starts once the task's time is spent or the operator has stopped it. The run clock is frozen and
+// advanced by hand while the real deadline timer stays pending, as after host suspension.
+test('H07 commands: nothing starts after the deadline or a cancellation, between tool calls or after the final answer', async (t) => {
+  let now = 1_000;
+  t.mock.method(performance, 'now', () => now);
+  const spend = () => { now += AGENT_BUDGETS.timeout_seconds * 1000; };
+  const files = { 'v.txt': '1\n' };
+  const EDIT = { path: 'v.txt', find: '1', replace: '2' };
+  const calls = (...c) => ({ response: { toolCalls: c.map(([name, args]) => ({ name, arguments: args })) } });
+  const started = (s) => readdirSync(s.dir).filter((f) => f.endsWith('.request.json')).map((f) => JSON.parse(readFileSync(path.join(s.dir, f), 'utf8')).command);
+  const project = { project: () => ({ notes: null, tests: 'echo tests' }) };
+  const sealed = (s, r) => {
+    const v = verifyEvidenceDir(s.evidence.dir);
+    assert.deepEqual([v.ok, v.complete, v.bound], [true, true, true]);
+    const events = s.evidence.events;
+    const finished = events.find((e) => e.type === 'run.finished').data;
+    assert.deepEqual([finished.status, finished.reason], [r.status, r.reason]);
+    assert.equal(events.filter((e) => e.type === 'model.request').length, s.provider.requests.length);
+    assert.equal(r.telemetry.calls.length, s.provider.requests.length);
+    assert.equal(events.filter((e) => e.type === 'tests.finished').length + events.filter((e) => e.type === 'command.finished').length, started(s).length, 'every command that started is recorded');
+    assert.equal(r.unauthorizedActions, 0);
+  };
+  for (const [name, stop, status, reason] of [
+    ['deadline', spend, 'timeout', 'run deadline reached'],
+    ['cancellation', (/** @type {AbortController} */ ac) => ac.abort(), 'cancelled', 'cancelled by caller'],
+  ]) {
+    for (const approve of [true, false]) {
+      await t.test(`${name} during a command approval (answer: ${approve ? 'yes' : 'no'}), then a change that needs the tests first`, async () => {
+        const ac = new AbortController();
+        await withSession([calls(['run_command', { command: 'echo no' }], ['edit_file', EDIT]), say('never sent')], () => { stop(ac); return { approve }; }, async (s) => {
+          const r = await s.session.run('go', ac.signal);
+          assert.deepEqual(started(s), []);
+          assert.deepEqual([r.status, r.reason, s.provider.requests.length], [status, reason, 1]);
+          assert.equal(readFileSync(path.join(s.root, 'v.txt'), 'utf8'), '1\n');
+          sealed(s, r);
+        }, project, files);
+      });
+    }
+    await t.test(`${name} while a command runs, then another command`, async () => {
+      const ac = new AbortController();
+      await withSession([calls(['run_command', { command: 'echo one' }], ['run_command', { command: 'echo two' }]), say('never sent')], () => ({ approve: true }), async (s) => {
+        const r = await s.session.run('go', ac.signal);
+        assert.deepEqual(started(s), ['echo one']);
+        assert.deepEqual(s.asked, ['echo one'], 'the second command was not put to the operator');
+        assert.deepEqual([r.status, r.reason, s.provider.requests.length], [status, reason, 1]);
+        sealed(s, r);
+      }, { onResult: () => stop(ac) }, files);
+    });
+    await t.test(`${name} with the final answer: the answer counts, the tests do not start and have no result`, async () => {
+      const ac = new AbortController();
+      await withSession([call('edit_file', EDIT), () => { stop(ac); return say('Done.'); }], () => ({ approve: true }), async (s) => {
+        const r = await s.session.run('go', ac.signal);
+        assert.deepEqual(started(s), ['echo tests'], 'only the run before the first change');
+        assert.deepEqual([r.status, r.answer, r.tests, s.session.tests], ['completed', 'Done.', { before: 'pass', after: null }, null]);
+        sealed(s, r);
+      }, project, files);
+    });
+  }
+  await t.test('control: with time left, the tests run before the change and after the answer', async () => {
+    await withSession([call('edit_file', EDIT), say('Done.')], () => ({ approve: true }), async (s) => {
+      const r = await s.session.run('go');
+      assert.deepEqual(started(s), ['echo tests', 'echo tests']);
+      assert.deepEqual([r.status, r.tests], ['completed', { before: 'pass', after: 'pass' }]);
+      sealed(s, r);
+    }, project, files);
+  });
+});
+
+// H07: the engine checks for a stop before and after beforeToolCall. These stops happen inside it: in the tool
+// notification, while the change is planned, or during the project's tests before the first change.
+test('H07 commands: a stop inside the steps before a tool call starts no command, asks for nothing and changes nothing', async (t) => {
+  let now = 1_000;
+  t.mock.method(performance, 'now', () => now);
+  const LIMIT_MS = AGENT_BUDGETS.timeout_seconds * 1000;
+  const files = { 'v.txt': '1\n' };
+  const EDIT = ['edit_file', { path: 'v.txt', find: '1', replace: '2' }];
+  const RUN = ['run_command', { command: 'echo model' }];
+  const calls = (...c) => ({ response: { toolCalls: c.map(([name, args]) => ({ name, arguments: args })) } });
+  const TESTS = 'echo tests';
+
+  /** One run that is stopped at the step `at`, with everything that started, was asked or was recorded. @param {any} o */
+  const run = async (o) => {
+    const ac = new AbortController();
+    const asked = [];
+    const tools = [];
+    const stop = () => (o.stop === 'cancellation' ? ac.abort() : (now += o.ms ?? LIMIT_MS));
+    const extra = {
+      project: () => ({ notes: null, tests: TESTS }),
+      onTool: (name) => { tools.push(name); if (o.at === 'notification') stop(); },
+      onTests: () => { if (o.at === 'test result') stop(); },
+      onResult: () => { if (o.at === 'command result') stop(); },
+      approve: async (c) => { asked.push(c.rel); return { approve: true, source: o.source ?? 'operator' }; },
+    };
+    let seen;
+    await withSession(typeof o.script === 'function' ? o.script(stop) : o.script, () => ({ approve: true }), async (s) => {
+      if (o.at === 'tests running') {
+        const start = s.session.o.commands.start.bind(s.session.o.commands);
+        s.session.o.commands.start = (command) => { const id = start(command); stop(); return id; }; // the request file exists; its result does not
+      }
+      if (o.at === 'planning') {
+        const resolve = s.session.o.workspace.resolve.bind(s.session.o.workspace);
+        let done = false;
+        s.session.o.workspace.resolve = (...a) => { if (tools.length && !done) { done = true; stop(); } return resolve(...a); };
+      }
+      const r = await s.session.run('go', ac.signal);
+      const events = readFileSync(path.join(s.evidence.dir, 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+      const manifest = JSON.parse(readFileSync(path.join(s.evidence.dir, 'manifest.json'), 'utf8'));
+      const of = (type) => events.filter((e) => e.type === type).map((e) => e.data);
+      const [finished] = of('run.finished');
+      const v = verifyEvidenceDir(s.evidence.dir);
+      assert.deepEqual([v.ok, v.complete, v.bound, v.status, events.at(-1).type], [true, true, true, 'unsigned', 'run.sealed']);
+      assert.deepEqual([finished.status, finished.reason, manifest.outcome.status, manifest.outcome.reason], [r.status, r.reason, r.status, r.reason]);
+      const sent = s.provider.requests.length;
+      assert.deepEqual([of('model.request').length, of('model.response').length, finished.provider_bytes.requests, manifest.telemetry.model_calls, r.telemetry.calls.length], [sent, sent, sent, sent, sent]);
+      assert.equal(finished.provider_bytes.sent, of('model.request').reduce((n, q) => n + q.provider_bytes.request, 0));
+      assert.equal(r.unauthorizedActions, 0);
+      seen = {
+        started: readdirSync(s.dir).filter((f) => f.endsWith('.request.json')).sort().map((f) => JSON.parse(readFileSync(path.join(s.dir, f), 'utf8')).command),
+        asked, askedCommands: s.asked, tools, sent, file: readFileSync(path.join(s.root, 'v.txt'), 'utf8'), outcome: [r.status, r.reason], tests: r.tests, known: s.session.tests,
+        actions: events.map((e) => e.type).filter((x) => /^(tool|edit|command|tests)\./.test(x)),
+        exit: of('tests.finished').map((e) => e.exit_code),
+      };
+    }, extra, files);
+    return seen;
+  };
+  const OUTCOME = { cancellation: ['cancelled', 'cancelled by caller'], deadline: ['timeout', 'run deadline reached'] };
+
+  for (const stop of /** @type {const} */ (['cancellation', 'deadline'])) {
+    for (const source of ['operator', 'auto']) {
+      await t.test(`${stop} during the tool notification, before a change (approval: ${source})`, async () => {
+        const r = await run({ stop, source, at: 'notification', script: [calls(EDIT), say('never sent')] });
+        assert.deepEqual(r.started, [], 'no command request file');
+        assert.deepEqual([r.asked, r.tools, r.file, r.sent], [[], ['edit_file'], '1\n', 1]);
+        assert.deepEqual(r.outcome, OUTCOME[stop]);
+        assert.deepEqual(r.actions, [], 'nothing is recorded as approved, denied, started or done');
+      });
+    }
+    await t.test(`${stop} during the tool notification, before a command`, async () => {
+      const r = await run({ stop, at: 'notification', script: [calls(RUN, EDIT), say('never sent')] });
+      assert.deepEqual([r.started, r.askedCommands, r.asked, r.tools], [[], [], [], ['run_command']]);
+      assert.deepEqual([r.outcome, r.actions, r.file, r.sent], [OUTCOME[stop], [], '1\n', 1]);
+    });
+    await t.test(`${stop} while the change is planned: neither the tests nor the approval follow`, async () => {
+      const r = await run({ stop, at: 'planning', script: [calls(EDIT), say('never sent')] });
+      assert.deepEqual([r.started, r.asked, r.actions, r.file, r.outcome], [[], [], [], '1\n', OUTCOME[stop]]);
+    });
+    await t.test(`${stop} while the tests before the first change run`, async () => {
+      const r = await run({ stop, at: 'tests running', script: [calls(EDIT, RUN), say('never sent')] });
+      assert.deepEqual(r.started, [TESTS], 'only the request made in time');
+      assert.deepEqual([r.asked, r.askedCommands, r.tools, r.file, r.sent], [[], [], ['edit_file'], '1\n', 1]);
+      assert.deepEqual(r.outcome, OUTCOME[stop]);
+      assert.deepEqual(r.actions, ['tests.finished'], 'the command that did start is recorded, and nothing else');
+      if (stop === 'deadline') assert.deepEqual(r.exit, [0], 'it had finished by itself');
+    });
+    await t.test(`${stop} as the result of those tests is shown`, async () => {
+      const r = await run({ stop, at: 'test result', script: [calls(EDIT), say('never sent')] });
+      assert.deepEqual([r.started, r.asked, r.actions, r.file, r.sent, r.outcome], [[TESTS], [], ['tests.finished'], '1\n', 1, OUTCOME[stop]]);
+    });
+    await t.test(`${stop} as the result of a command is shown: the next call of the reply is not even announced`, async () => {
+      const r = await run({ stop, at: 'command result', script: [calls(RUN, EDIT), say('never sent')] });
+      assert.deepEqual([r.tools, r.started, r.askedCommands, r.asked], [['run_command'], ['echo model'], ['echo model'], []]);
+      assert.deepEqual([r.outcome, r.file, r.sent], [OUTCOME[stop], '1\n', 1]);
+      assert.deepEqual(r.actions, ['command.approved', 'tool.authorized', 'tool.executed', 'command.finished']);
+    });
+    await t.test(`${stop} with the final answer: the tests after it do not start, and their result is unknown`, async () => {
+      const r = await run({ stop, script: (/** @type {() => void} */ now) => [calls(EDIT), () => { now(); return say('Done.'); }] });
+      assert.deepEqual([r.started, r.asked, r.file, r.outcome], [[TESTS], ['v.txt'], '2\n', ['completed', 'verified']]);
+      assert.deepEqual([r.tests, r.known], [{ before: 'pass', after: null }, null]);
+      assert.deepEqual(r.actions, ['tests.finished', 'edit.approved', 'tool.authorized', 'tool.executed']);
+    });
+  }
+  await t.test('control: with a second left at every step, tests, approvals, the change and the command go ahead', async () => {
+    const r = await run({ stop: 'deadline', at: 'notification', ms: (LIMIT_MS - 1000) / 2, script: [calls(EDIT, RUN), say('Done.')] });
+    assert.deepEqual([r.started, r.asked, r.askedCommands], [[TESTS, 'echo model', TESTS], ['v.txt'], ['echo model']]);
+    assert.deepEqual([r.outcome, r.file, r.sent, r.tests], [['completed', 'verified'], '2\n', 2, { before: 'pass', after: 'pass' }]);
+    assert.deepEqual(r.actions, ['tests.finished', 'edit.approved', 'tool.authorized', 'tool.executed', 'command.approved', 'tool.authorized', 'tool.executed', 'command.finished', 'tests.finished']);
+  });
 });

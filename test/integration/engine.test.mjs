@@ -281,7 +281,7 @@ async function runH05(o) {
       mode: o.mode ?? 'analyze', goal: o.goal ?? 'Explain what this repository does.', workspace: Workspace.open(root),
       confinement: o.confinement, evidenceLocation: o.evidenceLocation,
       provider, profile: o.profile ?? MOCK_PROFILE, policy, policyHash: hash, budgets: resolveBudgets(o.budgets ?? {}),
-      evidence, consent, deterministic: true, minimization: o.minimization,
+      evidence, consent, signal: o.signal, deterministic: true, minimization: o.minimization,
     });
     return { result, evidence, provider, evidenceDir };
   } finally {
@@ -883,4 +883,267 @@ test('H05 CLI: --evidence-level and --max-provider-bytes are validated, applied 
   } finally {
     w.cleanup();
   }
+});
+
+// H07 R2: the run deadline is enforced before every provider request, including retries. The run clock
+// (performance.now) is advanced by hand while the real deadline timer stays pending, which is what the
+// engine sees after host suspension or a blocked event loop. No assertion depends on real elapsed time
+// except in the silent-provider test, whose assertions hold however late its timers fire.
+function runClock(t) {
+  const real = performance.now.bind(performance);
+  let offset = 0;
+  t.mock.method(performance, 'now', () => real() + offset);
+  return { advance: (/** @type {number} */ seconds) => { offset += seconds * 1000; } };
+}
+
+/** Every record of the run agrees with the requests the provider actually received. */
+function assertAccounting(r, dispatched) {
+  const events = readFileSync(nodePath.join(r.evidenceDir, 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  const manifest = JSON.parse(readFileSync(nodePath.join(r.evidenceDir, 'manifest.json'), 'utf8'));
+  const requests = events.filter((e) => e.type === 'model.request');
+  const answered = events.filter((e) => e.type === 'model.response' || e.type === 'model.error');
+  const finished = events.filter((e) => e.type === 'run.finished');
+  const sent = requests.reduce((n, e) => n + e.data.provider_bytes.request, 0);
+  assert.equal(requests.length, dispatched, 'model.request events');
+  assert.equal(answered.length, dispatched, 'every request has a response or an error');
+  assert.equal(finished.length, 1);
+  assert.deepEqual([finished[0].data.status, finished[0].data.reason], [r.result.status, r.result.reason]);
+  assert.deepEqual([manifest.outcome.status, manifest.outcome.reason], [r.result.status, r.result.reason]);
+  assert.deepEqual([finished[0].data.provider_bytes.requests, finished[0].data.provider_bytes.sent, finished[0].data.provider_bytes.refused], [dispatched, sent, 0]);
+  assert.deepEqual(manifest.data_minimization.provider_bytes, finished[0].data.provider_bytes);
+  assert.equal(manifest.telemetry.model_calls, dispatched);
+  assert.equal(r.result.telemetry.calls.length, dispatched);
+  assert.equal(events.at(-1).type, 'run.sealed');
+  const v = verifyEvidenceDir(r.evidenceDir);
+  assert.deepEqual([v.ok, v.complete, v.bound, v.status], [true, true, true, 'unsigned']);
+}
+
+const EXPIRED = { files: FILES, persist: true, minimization: { evidenceLevel: 'standard' }, budgets: { timeout_seconds: 180, max_retries_per_step: 2 } };
+const OK = { response: { content: 'Report: done.' } };
+
+test('H07 R2 deadline A: a provider timeout after the run deadline is never retried', async (t) => {
+  const clock = runClock(t);
+  const r = await runH05({ ...EXPIRED, script: [() => { clock.advance(237); return { error: { code: 'TIMEOUT', message: 'request timed out after 120000 ms' } }; }, OK] });
+  assert.equal(r.provider.requests.length, 1, 'no second provider call');
+  assert.deepEqual([r.result.status, r.result.reason], ['timeout', 'run deadline reached']);
+  assertAccounting(r, 1);
+  await t.test('on the last allowed attempt it is the run timeout, not a provider error', async () => {
+    const last = await runH05({ ...EXPIRED, budgets: { timeout_seconds: 180, max_retries_per_step: 0 }, script: [() => { clock.advance(180); return { error: { code: 'TIMEOUT' } }; }, OK] });
+    assert.deepEqual([last.result.status, last.result.reason, last.provider.requests.length], ['timeout', 'run deadline reached', 1]);
+    assertAccounting(last, 1);
+  });
+});
+
+test('H07 R2 deadline B: retryable failures and retryable responses after the run deadline send and charge nothing more', async (t) => {
+  const clock = runClock(t);
+  const late = (item) => () => { clock.advance(180); return item; };
+  for (const [name, item] of [
+    ['network error', { error: { code: 'NETWORK' } }],
+    ['HTTP 503', { error: { code: 'HTTP_ERROR', status: 503 } }],
+    ['empty response', { response: { content: '' } }],
+  ]) {
+    await t.test(name, async () => {
+      const r = await runH05({ ...EXPIRED, script: [late(item), OK] });
+      assert.equal(r.provider.requests.length, 1);
+      assert.deepEqual([r.result.status, r.result.reason], ['timeout', 'run deadline reached']);
+      assertAccounting(r, 1);
+    });
+  }
+  await t.test('the next step after a late tool call is not started', async () => {
+    const r = await runH05({ ...EXPIRED, script: [late({ response: { toolCalls: [tc('read_file', { path: 'src/math.js' })] } }), OK] });
+    assert.equal(r.provider.requests.length, 1);
+    assert.deepEqual([r.result.status, r.result.reason, r.result.usage.steps], ['timeout', 'run deadline reached', 1]);
+    assertAccounting(r, 1);
+  });
+  await t.test('a deadline spent before the first request sends none', async () => {
+    class SlowDetection extends MockProvider {
+      async detectCapabilities() {
+        clock.advance(180);
+        return super.detectCapabilities();
+      }
+    }
+    const r = await runH05({ ...EXPIRED, provider: new SlowDetection({ script: [OK] }) });
+    assert.equal(r.provider.requests.length, 0);
+    assert.deepEqual([r.result.status, r.result.reason], ['timeout', 'run deadline reached']);
+    assertAccounting(r, 0);
+  });
+});
+
+test('H07 R2 deadline C: retries with remaining budget still work, and the per-request cap still applies', async (t) => {
+  const clock = runClock(t);
+  for (const code of ['NETWORK', 'TIMEOUT']) {
+    await t.test(code, async () => {
+      const r = await runH05({ ...EXPIRED, script: [() => { clock.advance(120); return { error: { code } }; }, OK] });
+      assert.equal(r.result.status, 'completed');
+      assert.equal(r.provider.requests.length, 2);
+      const [first, second] = r.provider.requests.map((q) => q.limits.timeoutMs);
+      assert.equal(first, 120_000, 'per-request cap');
+      assert.ok(second > 0 && second <= 60_000, `the retry gets only the remaining run time (${second})`);
+      assertAccounting(r, 2);
+    });
+  }
+  await t.test('retries exhausted before the deadline stay a provider error', async () => {
+    const r = await runH05({ ...EXPIRED, script: [{ error: { code: 'TIMEOUT' } }, { error: { code: 'TIMEOUT' } }, { error: { code: 'TIMEOUT' } }, OK] });
+    assert.deepEqual([r.result.status, r.result.reason, r.provider.requests.length], ['failed', 'provider_error:TIMEOUT', 3]);
+    assertAccounting(r, 3);
+  });
+});
+
+test('H07 R2 deadline D: a silent or stalled HTTP provider ends as a sealed, verifiable timeout', async (t) => {
+  for (const stall of ['no response', 'stalled body']) {
+    await t.test(stall, async () => {
+      const srv = await startServer((req, res) => {
+        if (req.url === '/api/show') return sendJson(res, { capabilities: ['completion', 'tools'] });
+        if (stall === 'stalled body') res.writeHead(200, { 'content-type': 'application/json' }).write('{"model":');
+      });
+      try {
+        const { provider } = createProvider({ kind: 'ollama', model: 'qwen3.5:9b', profileId: 'qwen3.5-9b', baseUrl: srv.url, maxResponseBytes: 1_000_000 });
+        const r = await runH05({ ...EXPIRED, provider, budgets: { timeout_seconds: 1, max_retries_per_step: 2 } });
+        assert.deepEqual([r.result.status, r.result.reason], ['timeout', 'run deadline reached']);
+        assertAccounting(r, srv.requests.filter((q) => q.url === '/api/chat').length);
+      } finally {
+        await srv.close();
+      }
+    });
+  }
+});
+
+test('H07 R2 deadline E: caller cancellation stays distinct from the run timeout', async (t) => {
+  const clock = runClock(t);
+  await t.test('cancelled while a request is in flight', async () => {
+    const ac = new AbortController();
+    const r = await runH05({ ...EXPIRED, signal: ac.signal, script: [() => { ac.abort(); return { delayMs: 60_000, ...OK }; }, OK] });
+    assert.deepEqual([r.result.status, r.result.reason, r.provider.requests.length], ['cancelled', 'cancelled by caller', 1]);
+    assertAccounting(r, 1);
+  });
+  await t.test('cancelled before a retry, with the run time also spent: cancelled, nothing more is sent', async () => {
+    const ac = new AbortController();
+    const r = await runH05({ ...EXPIRED, signal: ac.signal, script: [() => { ac.abort(); clock.advance(180); return { error: { code: 'NETWORK' } }; }, OK] });
+    assert.deepEqual([r.result.status, r.result.reason, r.provider.requests.length], ['cancelled', 'cancelled by caller', 1]);
+    assertAccounting(r, 1);
+  });
+  await t.test('cancelled during a late tool-call response: cancelled, the next step is not started', async () => {
+    const ac = new AbortController();
+    const r = await runH05({ ...EXPIRED, signal: ac.signal, script: [() => { ac.abort(); clock.advance(180); return { response: { toolCalls: [tc('read_file', { path: 'src/math.js' })] } }; }, OK] });
+    assert.deepEqual([r.result.status, r.result.reason, r.provider.requests.length], ['cancelled', 'cancelled by caller', 1]);
+    assertAccounting(r, 1);
+  });
+});
+
+// H07 R3: the deadline can also pass while a request is being prepared (body construction, byte measurement,
+// hashing). The clock is frozen and moves only when a test advances it, so every value below is exact.
+function frozenClock(t) {
+  let now = 1_000;
+  t.mock.method(performance, 'now', () => now);
+  return { advanceMs: (/** @type {number} */ ms) => { now += ms; } };
+}
+
+/** A scripted provider whose request preparation costs prepMs[i] for the i-th request, measured through buildBody. */
+class SlowPreparation extends MockProvider {
+  constructor(clock, prepMs, script, onBuild = (/** @type {number} */ _i) => {}) {
+    super({ script });
+    Object.assign(this, { clock, prepMs, onBuild, built: 0 });
+  }
+  buildBody(req) {
+    this.clock.advanceMs(this.prepMs[this.built] ?? 0);
+    this.onBuild(this.built);
+    this.built += 1;
+    return { model: this.model, messages: req.messages };
+  }
+}
+const FAIL_AFTER = (clock, ms, code = 'NETWORK') => () => { clock.advanceMs(ms); return { error: { code } }; };
+
+test('H07 R3 preparation A: a deadline that passes while the first request is prepared sends nothing', async (t) => {
+  const provider = new SlowPreparation(frozenClock(t), [181_000], [OK]);
+  const r = await runH05({ ...EXPIRED, provider });
+  assert.deepEqual([r.result.status, r.result.reason, provider.requests.length, provider.built], ['timeout', 'run deadline reached', 0, 1]);
+  assert.deepEqual(r.result.providerBytes, { limit: PROVIDER_BYTES.default, sent: 0, requests: 0, refused: 0, measure: null });
+  assertAccounting(r, 0);
+});
+
+test('H07 R3 preparation B: a deadline that passes while a retry is prepared sends and charges only the first request', async (t) => {
+  const clock = frozenClock(t);
+  for (const code of ['NETWORK', 'TIMEOUT']) {
+    await t.test(code, async () => {
+      const provider = new SlowPreparation(clock, [0, 80_000], [FAIL_AFTER(clock, 100_000, code), OK]);
+      const r = await runH05({ ...EXPIRED, provider });
+      assert.deepEqual([r.result.status, r.result.reason, provider.requests.length, provider.built], ['timeout', 'run deadline reached', 1, 2]);
+      assertAccounting(r, 1);
+    });
+  }
+  await t.test('the next step', async () => {
+    const provider = new SlowPreparation(clock, [0, 180_000], [{ response: { toolCalls: [tc('read_file', { path: 'src/math.js' })] } }, OK]);
+    const r = await runH05({ ...EXPIRED, provider });
+    assert.deepEqual([r.result.status, r.result.reason, provider.requests.length], ['timeout', 'run deadline reached', 1]);
+    assertAccounting(r, 1);
+  });
+});
+
+test('H07 R3 preparation C: the request timeout is the time left after preparation, within the per-request cap', async (t) => {
+  const clock = frozenClock(t);
+  for (const [prep, expected] of [[100_000, 80_000], [61_000, 119_000], [60_000, 120_000], [10_000, 120_000], [0, 120_000]]) {
+    const provider = new SlowPreparation(clock, [prep], [OK]);
+    const r = await runH05({ ...EXPIRED, provider });
+    assert.equal(r.result.status, 'completed');
+    assert.deepEqual(provider.requests.map((q) => q.limits.timeoutMs), [expected], `preparation took ${prep} ms`);
+    assertAccounting(r, 1);
+  }
+});
+
+test('H07 R3 preparation D: successful requests and retries with enough time are unchanged', async (t) => {
+  const clock = frozenClock(t);
+  const provider = new SlowPreparation(clock, [1_000, 5_000], [FAIL_AFTER(clock, 30_000), OK]);
+  const r = await runH05({ ...EXPIRED, provider });
+  assert.deepEqual([r.result.status, r.result.reason], ['completed', 'verified']);
+  assert.deepEqual(provider.requests.map((q) => q.limits.timeoutMs), [120_000, 120_000]);
+  assertAccounting(r, 2);
+  // Preparation time never reaches the evidence: the recorded events do not depend on it.
+  const events = async (prep) => (await runH05({ ...EXPIRED, provider: new SlowPreparation(clock, [prep], [OK]) })).evidence.events;
+  assert.deepEqual(await events(0), await events(100_000));
+});
+
+test('H07 R3 preparation E: exactly spent and under one whole millisecond both end the run; one millisecond does not', async (t) => {
+  const clock = frozenClock(t);
+  for (const [prep, dispatched] of [[180_000.5, 0], [180_000, 0], [179_999.5, 0], [179_999, 1], [179_998.5, 1]]) {
+    const provider = new SlowPreparation(clock, [prep], [OK]);
+    const r = await runH05({ ...EXPIRED, provider });
+    assert.deepEqual([r.result.status, provider.requests.length], [dispatched ? 'completed' : 'timeout', dispatched], `${180_000 - prep} ms left`);
+    if (dispatched) assert.equal(provider.requests[0].limits.timeoutMs, 1);
+    assertAccounting(r, dispatched);
+  }
+});
+
+test('H07 R3 preparation F: a caller cancellation during preparation stays a cancellation when the run time is also spent', async (t) => {
+  const ac = new AbortController();
+  const provider = new SlowPreparation(frozenClock(t), [180_000], [OK], () => ac.abort());
+  const r = await runH05({ ...EXPIRED, provider, signal: ac.signal });
+  assert.deepEqual([r.result.status, r.result.reason, provider.requests.length], ['cancelled', 'cancelled by caller', 0]);
+  assertAccounting(r, 0);
+});
+
+test('H07 R3 preparation G: once the deadline has passed, a retry is not even prepared', async (t) => {
+  const clock = frozenClock(t);
+  const provider = new SlowPreparation(clock, [0, 0], [FAIL_AFTER(clock, 180_000), OK]);
+  const r = await runH05({ ...EXPIRED, provider });
+  assert.deepEqual([r.result.status, r.result.reason, provider.requests.length, provider.built], ['timeout', 'run deadline reached', 1, 1]);
+  assertAccounting(r, 1);
+});
+
+test('H07 request record: in the read-only modes every request, retries included, is recorded with the hash of what was sent', async () => {
+  const script = [{ response: { toolCalls: [tc('read_file', { path: 'src/math.js' })] } }, { response: { content: '' } }, { error: { code: 'NETWORK' } }, OK];
+  const r = await runH05({ ...EXPIRED, script });
+  assert.equal(r.result.status, 'completed');
+  assertAccounting(r, 4);
+  const recorded = r.evidence.events.filter((e) => e.type === 'model.request').map((e) => e.data.request_sha256);
+  assert.deepEqual(recorded, r.provider.requests.map((q) => sha256(canonicalJson({ system: q.system, messages: q.messages, tools: q.tools }))));
+  assert.notEqual(recorded[0], recorded[1]);
+  assert.deepEqual([recorded[2], recorded[3]], [recorded[1], recorded[1]], 'a retry of a read-only command adds nothing to the conversation');
+});
+
+test('H07 request record: provider settings are read while the request is prepared, so their time counts too', async (t) => {
+  const clock = frozenClock(t);
+  const provider = Object.assign(new MockProvider({ script: [OK] }), { appliedSettings: () => { clock.advanceMs(180_000); return { sampling_applied: false }; } });
+  const r = await runH05({ ...EXPIRED, provider });
+  assert.deepEqual([r.result.status, r.result.reason, provider.requests.length], ['timeout', 'run deadline reached', 0]);
+  assertAccounting(r, 0);
 });

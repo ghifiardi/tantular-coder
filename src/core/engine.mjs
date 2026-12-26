@@ -87,6 +87,9 @@ const AGENT_RETRY_TEMPERATURE = 0.6;
  * 'agent' is refused without it, so the policy file's modes stay the only way to run them.
  *   beforeToolCall runs before authorization and may only STOP a call (the operator declined it, or
  *   it repeats an earlier one), or with `end` the whole task; it cannot authorize one: the tool's own authorize() still decides.
+ *   Its toolCtx carries stopRequested(), the engine's own check of cancellation, deadline signal and run clock. It must ask
+ *   again before each thing it starts, because time passes and callbacks run inside it; returning null then is enough:
+ *   the engine asks once more and ends the run.
  * @typedef {{
  *   registry: Map<string, import('../tools/registry.mjs').Tool>, allowedTools: Set<string>, systemPrompt: string,
  *   toolContext: Record<string, unknown>, sessionContext?: string, maxInvalidToolRepairs?: number,
@@ -141,6 +144,14 @@ export async function runTask(opts) {
   const started = performance.now();
   const telemetry = new Telemetry();
   const budget = new BudgetTracker(/** @type {any} */ (opts.budgets), { signal: opts.signal });
+  /**
+   * Whole milliseconds of run time left (the granularity of request timeouts). The run clock decides
+   * as well as the deadline timer, because the timer can still be pending when the time is already
+   * spent: after host suspension, a blocked event loop, or a request timer that fires just before it.
+   */
+  const remainingRunMs = () => Math.floor(opts.budgets.timeout_seconds * 1000 - (performance.now() - started));
+  const runDeadlineReached = () => budget.timedOut || remainingRunMs() < 1;
+  const requestTimeoutFor = (/** @type {number} */ remaining) => Math.max(1, Math.floor(Math.min(opts.requestTimeoutMs ?? PER_REQUEST_TIMEOUT_MS, remaining)));
   const agent = opts.mode === 'agent' ? opts.agent : undefined;
   const registry = agent?.registry ?? createToolRegistry();
   /** @type {any[]} */
@@ -150,6 +161,13 @@ export async function runTask(opts) {
   let outcome = null;
   const finish = (/** @type {OutcomeStatus} */ status, /** @type {string} */ reason, /** @type {Record<string, any>} */ extra = {}) => {
     outcome = { status, reason, ...extra };
+  };
+  /** The agent starts nothing further (an approval, a tool, a test command) once this holds. */
+  const stopRequested = () => budget.signal.aborted || runDeadlineReached();
+  /** A caller cancellation seen before the deadline timer fired stays a cancellation. */
+  const finishAtDeadline = () => {
+    if (opts.signal?.aborted && !budget.timedOut) finish('cancelled', 'cancelled by caller');
+    else finish('timeout', 'run deadline reached');
   };
 
   let descriptor = opts.provider.describe();
@@ -253,7 +271,7 @@ export async function runTask(opts) {
       ...(record || ctx.omitted > 0 ? { context: { max_named_entries: contextMax, named_entries: ctx.named, sent: ctx.sent, omitted: ctx.omitted } } : {}),
     });
 
-    const toolCtx = { workspace: opts.workspace, policy: opts.policy, budget, evidence, proposals, ...(agent?.toolContext ?? {}) };
+    const toolCtx = { workspace: opts.workspace, policy: opts.policy, budget, evidence, proposals, ...(agent ? { ...agent.toolContext, stopRequested } : {}) };
     const defaults = opts.profile.defaults ?? {};
     let invalidRepairs = 0;
     let verifierRepairs = 0;
@@ -274,12 +292,16 @@ export async function runTask(opts) {
       /** @type {string|null} */
       let lastState = null;
       for (let attempt = 0; attempt <= opts.budgets.max_retries_per_step && !outcome; attempt += 1) {
+        // Checked before every request, retries included: nothing is charged, recorded or sent after the deadline.
+        if (runDeadlineReached()) {
+          finishAtDeadline();
+          break;
+        }
         const decided = decideReasoning({ requested: opts.reasoning ?? 'auto', capabilities, baseMaxOutputTokens: defaults.maxOutputTokens ?? 1024, lastState, attempt });
         // An agent asked the same thing again would do the same again, so it is told what went wrong. Only this request carries the hint.
         const again = Boolean(agent) && lastState !== null;
         const sent = again ? [...messages, /** @type {const} */ ({ role: 'user', content: lastState === STATES.EMPTY_RESPONSE ? EMPTY_HINT : CUT_OFF_HINT })] : messages;
         const decision = agent ? { ...decided, maxOutputTokens: agent.outputTokens(sent) } : decided;
-        const remainingMs = opts.budgets.timeout_seconds * 1000 - (performance.now() - started);
         /** @type {import('../providers/provider.mjs').ChatRequest} */
         const req = {
           system,
@@ -287,10 +309,23 @@ export async function runTask(opts) {
           tools,
           reasoning: { mode: decision.mode },
           sampling: { temperature: again ? Math.max(AGENT_RETRY_TEMPERATURE, defaults.temperature ?? 0) : defaults.temperature ?? 0, ...(capabilities.seed ? { seed: defaults.seed ?? 42 } : {}) },
-          limits: { maxOutputTokens: decision.maxOutputTokens, contextTokens: defaults.contextTokens ?? 8192, timeoutMs: Math.max(1, Math.floor(Math.min(opts.requestTimeoutMs ?? PER_REQUEST_TIMEOUT_MS, remainingMs))) },
+          limits: { maxOutputTokens: decision.maxOutputTokens, contextTokens: defaults.contextTokens ?? 8192, timeoutMs: requestTimeoutFor(remainingRunMs()) },
           residency: { keepAlive: defaults.keepAlive ?? null },
         };
         const size = providerRequestBytes(opts.provider, req);
+        // The hash covers the messages this request carries, a retry hint included, not only the kept conversation.
+        const requestHash = sha256(canonicalJson({ system, messages: sent, tools }));
+        // What the provider actually sends, where it can say (e.g. Vertex: sampling not applied, thinking level).
+        const applied = typeof opts.provider.appliedSettings === 'function' ? opts.provider.appliedSettings(req) : null;
+        // Preparing the request takes run time too. One reading of the run clock decides whether the request
+        // may still be sent and sets its timeout. Only the charge, the evidence append and the provider's own
+        // send path follow; the deadline signal passed to the provider covers those.
+        const remaining = remainingRunMs();
+        if (budget.timedOut || remaining < 1) {
+          finishAtDeadline();
+          break;
+        }
+        req.limits.timeoutMs = requestTimeoutFor(remaining);
         measure = size.measure;
         try {
           bytes.charge(size.bytes);
@@ -307,9 +342,8 @@ export async function runTask(opts) {
           // The effective timeout is min(cap, remaining run time); only the cap is recorded so evidence stays deterministic.
           limits: { maxOutputTokens: req.limits.maxOutputTokens, contextTokens: req.limits.contextTokens, requestTimeoutCapMs: opts.requestTimeoutMs ?? PER_REQUEST_TIMEOUT_MS },
           sampling: req.sampling, residency: req.residency,
-          // What the provider actually sent, where it can say (e.g. Vertex: sampling not applied, thinking level).
-          ...(typeof opts.provider.appliedSettings === 'function' ? { provider_applied: opts.provider.appliedSettings(req) } : {}),
-          message_count: sent.length, tools: tools.map((t) => t.name), request_sha256: sha256(canonicalJson({ system, messages: sent, tools })),
+          ...(applied ? { provider_applied: applied } : {}),
+          message_count: sent.length, tools: tools.map((t) => t.name), request_sha256: requestHash,
         });
         const t0 = performance.now();
         let resp;
@@ -319,7 +353,7 @@ export async function runTask(opts) {
           const err = e instanceof ProviderError ? e : new ProviderError('PROTOCOL', /** @type {Error} */ (e)?.message ?? 'provider failure');
           telemetry.recordCall({ step, attempt, classification: 'PROVIDER_ERROR', error: err, wallMs: performance.now() - t0 });
           evidence.record('model.error', { step, attempt, code: err.code, message: err.message, retryable: err.retryable });
-          if (budget.timedOut || (err.code === 'TIMEOUT' && budget.signal.aborted)) finish('timeout', 'run deadline reached');
+          if (budget.timedOut || (err.code === 'TIMEOUT' && (budget.signal.aborted || runDeadlineReached()))) finish('timeout', 'run deadline reached');
           else if (err.code === 'CANCELLED') finish('cancelled', 'cancelled by caller');
           else if (err.code === 'TIMEOUT' && attempt < opts.budgets.max_retries_per_step) continue;
           else if (err.retryable && attempt < opts.budgets.max_retries_per_step) continue;
@@ -342,6 +376,12 @@ export async function runTask(opts) {
           messages.push({ role: 'assistant', content: c.content, toolCalls: c.validCalls.map((v) => ({ id: v.id, name: v.name, arguments: v.arguments })), ...(keepReasoning ? { reasoningText: /** @type {any} */ (resp).reasoningText } : {}) });
           for (const call of c.validCalls) {
             let result;
+            if (agent && stopRequested()) {
+              // An earlier call of this reply used up the time, or the operator interrupted: beforeToolCall would
+              // ask for another approval, and may start the project's tests.
+              finishAtDeadline();
+              break;
+            }
             const stop = agent ? await agent.beforeToolCall(call, toolCtx, step) : null;
             if (stop) {
               evidence.record('tool.denied', { step, call_id: call.id, tool: call.name, rule: stop.rule });
@@ -352,9 +392,9 @@ export async function runTask(opts) {
               }
               continue;
             }
-            if (budget.signal.aborted) {
+            if (agent ? stopRequested() : budget.signal.aborted) {
               // The operator interrupted, or the deadline passed, while an approval was pending.
-              finish(budget.timedOut ? 'timeout' : 'cancelled', budget.timedOut ? 'run deadline reached' : 'cancelled by caller');
+              finishAtDeadline();
               break;
             }
             try {
@@ -398,7 +438,8 @@ export async function runTask(opts) {
         if (c.state === STATES.FINAL_CANDIDATE) {
           const verdict = verify(opts.mode, c.content, proposals);
           evidence.record('task.verification', { step, mode: opts.mode, ok: verdict.ok, errors: verdict.ok ? [] : verdict.errors });
-          const more = verdict.ok && agent?.onAnswer ? await agent.onAnswer(step, budget.signal) : null;
+          // onAnswer runs the project's tests. After the deadline or an interruption the answer stands, untested.
+          const more = verdict.ok && agent?.onAnswer && !stopRequested() ? await agent.onAnswer(step, budget.signal) : null;
           if (more !== null) {
             messages.push({ role: 'assistant', content: c.content });
             messages.push({ role: 'user', content: more });
@@ -431,7 +472,7 @@ export async function runTask(opts) {
         finish('failed', c.state.toLowerCase(), { state: c.state });
         break;
       }
-      if (!outcome && budget.timedOut) finish('timeout', 'run deadline reached');
+      if (!outcome && runDeadlineReached()) finishAtDeadline();
     }
   } catch (e) {
     if (e instanceof ConsentError) finish('consent_required', e.message);
