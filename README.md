@@ -42,6 +42,7 @@ commands and options are in the [guide](docs/guides/agent.md).
 | Model | Where it runs | 12 easy tasks | 12 hard tasks |
 |---|---|---|---|
 | Tantular (9B) | your computer | 11 | not measured |
+| [Tantular Pro](https://ollama.com/ghifidanukusumo/tantular-pro) (Qwen4-35B-A3B) | your own server | not measured | 9 |
 | Qwen3.8 27B | your own server | 12 | 6 |
 | Gemini Helium | Google, billed | 11 | 12 |
 
@@ -55,6 +56,38 @@ Qwen3.8, with older versions of the agent, passed 3, 4 and 3. On a laptop the lo
 - **Gemini Helium** (`--helium --vertex-project <id>`): the best results so far. Your code goes to Google, and you pay per use.
 
 With a remote model, the agent asks before it sends any code.
+
+### Tantular Pro on your own server
+
+Tantular Pro is the larger Tantular model. It is Qwen4-35B-A3B with Tantular's instructions and settings, not a newly trained
+model. It was tested on one 48 GB graphics card, which you can own or rent in the cloud.
+
+On the server, get the model (about 37 GB):
+
+```sh
+ollama pull ghifidanukusumo/tantular-pro:35b
+```
+
+On your Mac, open a private connection and leave it open:
+
+```sh
+ssh -N -L 11435:127.0.0.1:11434 root@SERVER-ADDRESS -p PORT
+```
+
+Then, in another Terminal window, run the setup once. Give the address `http://127.0.0.1:11435`, answer `n` to the key
+question, and type the number of Tantular Pro. After that, start with `--hosted`:
+
+```sh
+tantular --setup-hosted
+tantular ~/my-project --hosted
+```
+
+Tantular Coder sends its own instructions, so its result here reflects Qwen4 and the settings more than Tantular's Indonesian
+instructions. You can still write your requests in Indonesian.
+
+**On Windows or Linux?** Tantular models also work in [OpenCode](https://opencode.ai/download). By default it changes files
+without asking, so follow the steps in [Bahasa Indonesia](https://tantular.ai/research/tantular-pro#opencode) or
+[English](https://tantular.ai/research/tantular-pro/en#opencode).
 
 ## What protects you
 
