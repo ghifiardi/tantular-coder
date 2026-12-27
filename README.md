@@ -42,12 +42,13 @@ commands and options are in the [guide](docs/guides/agent.md).
 | Model | Where it runs | 12 easy tasks | 12 hard tasks |
 |---|---|---|---|
 | Tantular (9B) | your computer | 11 | not measured |
-| [Tantular Pro](https://ollama.com/ghifidanukusumo/tantular-pro) (Qwen4-35B-A3B) | your own server | not measured | 9 |
+| [Tantular Pro](https://ollama.com/ghifidanukusumo/tantular-pro) (Qwen4-35B-A3B) | your own server | not measured | 6, 4, 6 |
 | Qwen3.8 27B | your own server | 12 | 6 |
 | Gemini Helium | Google, billed | 11 | 12 |
 
-Measured in December 2026 with the tasks in [`evals/`](evals/README.md), one run each, so a difference of one or two tasks can
-be chance. Tantular's one failure was a fault in the check, which has since been corrected. Three earlier hard runs of
+Measured in December 2026 with the tasks in [`evals/`](evals/README.md), one run each except for the three hard runs shown for Tantular Pro.
+The base weights passed [16 of 36 attempts](https://tantular.ai/research/tantular-pro/en) with reasoning on and temperature 1.
+Two attempts lost their connection and count as failures. The agent supplies its own system prompt. Scores can vary across runs. Tantular's one failure was a fault in the check, which has since been corrected. Three earlier hard runs of
 Qwen3.8, with older versions of the agent, passed 3, 4 and 3. On a laptop the local model is slow: its 12 easy tasks took
 52 minutes. Tantular is Qwen 3.5 with its own instructions, not a newly trained model.
 
