@@ -7,7 +7,7 @@ import { makeWorkspace, tempDir, CANARY } from '../helpers/fs.mjs';
 import { macSandbox, serveCommands } from '../../src/agent/runner.mjs';
 import { CommandClient } from '../../src/agent/commands.mjs';
 import { AgentSession } from '../../src/agent/session.mjs';
-import { applyLines, numberedSource, parseRepair, repairFiles } from '../../src/agent/repair-files.mjs';
+import { applyLines, condense, numberedSource, parseRepair, repairFiles } from '../../src/agent/repair-files.mjs';
 import { filterEdits } from '../../src/agent/repair.mjs';
 import { Workspace } from '../../src/workspace/containment.mjs';
 import { loadPolicy } from '../../src/security/policy/policy-engine.mjs';
@@ -79,7 +79,9 @@ test('repair: failed tries never touch the files; the passing one is approved pe
 
 test('repair: stops after four failed proposals and changes nothing', async () => {
   await withRepair([reply('sorry'), reply([[2, '3']]), reply([[2, '1']]), reply([[99, 'x']]), reply([[2, '2'], [3, 'b']])], async (s) => {
-    assert.deepEqual(await s.go(['v.txt', 'lib/w.txt']), { status: 'not-found', files: [], attempts: 4, after: null });
+    assert.deepEqual(await s.go(['v.txt', 'lib/w.txt']), { status: 'not-found', files: [], attempts: 4, after: null, reasons: [
+      'Patch rejected: Expected JSON array of edits', 'exit code 1\n', 'No changed lines. Supply an actual repair. Ignored unchanged IDs: 2.', 'Patch rejected: Unknown or duplicate ID',
+    ] });
     assert.equal(s.read('v.txt'), 'keep\n1\n');
     assert.equal(s.shown.length, 0);
     assert.equal(s.provider.requests.length, 4);
@@ -161,4 +163,25 @@ test('repair on macOS: works inside the real sandbox', { skip: process.platform 
     assert.equal(s.read('v.txt'), 'keep\n2\n');
     assert.equal(existsSync(path.join(s.root, 'escaped')), false);
   }, { files: { ...FILES, '.env': 'A=1\n' }, tests, wrap: macSandbox });
+});
+
+test('repair: a server that thinks anyway gets more room, without losing a try', async () => {
+  const cut = { response: { content: '', finishReason: 'length' } };
+  await withRepair([cut, reply([[2, '2'], [3, 'b']])], async (s) => {
+    const r = await s.go(['v.txt', 'lib/w.txt']);
+    assert.deepEqual([r.status, r.attempts], ['repaired', 1]);
+    assert.deepEqual(s.provider.requests.map((q) => [q.limits.maxOutputTokens, q.sampling.seed]), [[2048, 42], [8192, 42]]);
+  });
+  await withRepair([cut, cut, cut, cut, cut], async (s) => {
+    const r = await s.go(['v.txt']);
+    assert.deepEqual([r.status, r.attempts, s.provider.requests.length], ['not-found', 4, 5]);
+    assert.deepEqual(r.reasons, Array(4).fill('the model ran out of room before it answered'));
+  });
+});
+
+test('repair: the error reaches the model, not the stack below it', () => {
+  const node = `node:assert:95\n  throw new AssertionError(obj);\n  ^\n\nAssertionError: Garam\n\n2 !== 1500\n\n${'    at Module.load (node:internal/modules/cjs/loader:1465:32)\n'.repeat(12)}\nNode.js v22`;
+  assert.equal(condense(node, 500), 'node:assert:95\n  throw new AssertionError(obj);\n  ^\nAssertionError: Garam\n2 !== 1500\nNode.js v22');
+  const long = condense(`first ${'x'.repeat(5000)} last`, 100);
+  assert.ok(long.length <= 100 && long.startsWith('first') && long.endsWith('last'));
 });

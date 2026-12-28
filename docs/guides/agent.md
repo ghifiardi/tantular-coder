@@ -75,7 +75,10 @@ What to know:
   project whose tests need Git, or fail for another reason in a copy, cannot be repaired this way.
 - It replaces whole lines. It cannot add files or make large changes: describe those as an ordinary task.
 - Tests cannot be named as files to change. Lines with known secret formats are not sent.
-- The model's thinking is switched off, as in the measurement. Passing tests show only what they cover, so read the diff.
+- It asks the server to switch the model's thinking off, as in the measurement. Some servers ignore that. If the thinking then
+  uses up the whole reply, the agent asks again with more room, and that does not count as a try.
+- If nothing passes, you see why each try failed. Read those errors: sometimes the test is wrong and not the code.
+- Passing tests show only what they cover, so read the diff.
 
 ## Setup
 

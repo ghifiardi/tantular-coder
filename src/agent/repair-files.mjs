@@ -20,6 +20,8 @@ import { MAX_FILE_BYTES } from '../workspace/containment.mjs';
 const TIME_LIMIT_MS = 1_800_000;
 const REQUEST_TIMEOUT_MS = 600_000;
 const MAX_OUTPUT_TOKENS = 2048;
+/** For a server that ignores the request to switch thinking off: the reply needs room for the thinking too. */
+const THINKING_OUTPUT_TOKENS = 8192;
 const MAX_FILES = 8;
 /** The copy could not be made: not a verdict of the tests. */
 const COPY_FAILED = 97;
@@ -71,6 +73,17 @@ export function numberedSource(workspace, paths) {
   return { files, lines, places, text: shown.join('\n') };
 }
 
+/**
+ * The part of a test's output that says what is wrong: JavaScript prints it first and stack frames after it, Python last.
+ * @param {string} output @param {number} max
+ */
+export function condense(output, max) {
+  const text = output.split('\n').filter((l) => !/^\s+at .*(\(|node:|:\d+:\d+)/.test(l)).join('\n').replace(/\n\s*\n+/g, '\n').trim();
+  if (text.length <= max) return text;
+  const head = Math.floor((max - 7) * 0.55);
+  return `${text.slice(0, head)}\n[...]\n${text.slice(text.length - (max - 7 - head))}`;
+}
+
 /** @param {ReturnType<typeof numberedSource>} source @param {[number, string][]} edits @returns {Map<string, string>} new contents of the changed files */
 export function applyLines(source, edits) {
   /** @type {Map<string, string[]>} */
@@ -108,7 +121,7 @@ export function testInCopy(tests, changed) {
  * @param {import('./session.mjs').AgentSession} session
  * @param {{ paths: string[], goal: string, tests: string, onStep?: (s: string) => void }} task the operator has approved `tests` and running it for this repair
  * @param {AbortSignal} signal
- * @returns {Promise<{ status: 'repaired'|'already-passing'|'not-found'|'declined'|'cancelled'|'timeout', files: string[], attempts: number, after: 'pass'|'fail'|null }>}
+ * @returns {Promise<{ status: 'repaired'|'already-passing'|'not-found'|'declined'|'cancelled'|'timeout', files: string[], attempts: number, after: 'pass'|'fail'|null, reasons?: string[] }>}
  */
 export async function repairFiles(session, task, signal) {
   const { workspace, consent } = session.o;
@@ -125,7 +138,7 @@ export async function repairFiles(session, task, signal) {
   consent.requireInferenceAuthorized(descriptor);
   session.tasks += 1;
   const evidence = session.o.createEvidence(session.tasks);
-  /** @type {{ status: any, files: string[], attempts: number, after: 'pass'|'fail'|null }} */
+  /** @type {{ status: any, files: string[], attempts: number, after: 'pass'|'fail'|null, reasons?: string[] }} */
   const outcome = { status: 'failed', files: [], attempts: 0, after: null };
   const step = task.onStep ?? (() => {});
 
@@ -141,7 +154,7 @@ export async function repairFiles(session, task, signal) {
     if (r.exit_code === COPY_FAILED) throw new TantularError('REPAIR_COPY', 'could not make a copy of the project to test in');
     return r;
   };
-  const report = (/** @type {import('./commands.mjs').CommandResult} */ r) => redactSecrets(`${describeResult(r)}\n${r.output.trim().slice(-1500)}`).text;
+  const report = (/** @type {import('./commands.mjs').CommandResult} */ r, max = 1500) => `${describeResult(r)}\n${condense(redactSecrets(r.output).text, max)}`;
 
   try {
     evidence.record('run.started', { mode: 'repair', goal: task.goal, files: [...source.files.keys()] });
@@ -158,30 +171,44 @@ export async function repairFiles(session, task, signal) {
       'Failing tests:', wrapUntrusted('tests', report(broken)),
       'Source with unique line IDs:', wrapUntrusted('source', source.text),
     ].join('\n');
-    const room = session.o.contextTokens - MAX_OUTPUT_TOKENS - 1500;
-    if (Buffer.byteLength(prompt, 'utf8') / 3 > room) throw new TantularError('REPAIR_TOO_LARGE', 'these files are too long for the model. Name fewer or smaller files');
+    const left = Math.floor(session.o.contextTokens - 1500 - Buffer.byteLength(prompt, 'utf8') / 3);
+    if (left < MAX_OUTPUT_TOKENS) throw new TantularError('REPAIR_TOO_LARGE', 'these files are too long for the model. Name fewer or smaller files');
 
     /** @type {Map<string, string>|null} */
     let passed = null;
+    let room = MAX_OUTPUT_TOKENS;
+    const roomToThink = Math.min(THINKING_OUTPUT_TOKENS, left);
+    /** @type {string[]} */
+    const reasons = [];
     const result = await repair({ prompt, system: SYSTEM, seed: 42, lines: source.lines }, async (/** @type {any} */ spec) => {
       stop.throwIfAborted();
       outcome.attempts += 1;
       step(`Try ${outcome.attempts} of 4`);
-      const res = await provider.chat({
+      const ask = () => provider.chat({
         system: spec.messages[0].content, messages: [spec.messages[1]], reasoning: { mode: 'off' },
         sampling: { temperature: spec.temperature, seed: spec.seed },
-        limits: { maxOutputTokens: MAX_OUTPUT_TOKENS, contextTokens: session.o.contextTokens, timeoutMs: REQUEST_TIMEOUT_MS },
+        limits: { maxOutputTokens: room, contextTokens: session.o.contextTokens, timeoutMs: REQUEST_TIMEOUT_MS },
         residency: { keepAlive: profile?.defaults?.keepAlive ?? null },
       }, { signal: stop });
+      let res = await ask();
+      const cutOff = res.finishReason === 'length' || (res.usage.completionTokens ?? 0) >= room; // not every gateway reports the first
+      if (!res.content.trim() && cutOff && room < roomToThink) {
+        // All of it went into thinking. That is the server's setting and not a proposal, so it does not count as a try.
+        evidence.record('model.response', { attempt: outcome.attempts, retried: true, usage: res.usage });
+        room = roomToThink;
+        step('The model is thinking first, so it gets more room');
+        res = await ask();
+      }
       evidence.record('model.response', { attempt: outcome.attempts, response_sha256: sha256(res.content), usage: res.usage });
+      if (!res.content.trim()) reasons.push(res.finishReason === 'length' ? 'the model ran out of room before it answered' : 'the model gave an empty answer');
       return res.content;
     }, async (/** @type {{ edits: [number, string][] }} */ { edits }) => {
       const changed = applyLines(source, edits);
       const r = await inCopy(`attempt-${outcome.attempts}`, changed);
       if (r.exit_code === 0) passed = changed;
-      return { passed: r.exit_code === 0, feedback: report(r).slice(-480) };
+      return { passed: r.exit_code === 0, feedback: report(r, 500) };
     });
-    if (!result.passed || !passed) return Object.assign(outcome, { status: 'not-found' });
+    if (!result.passed || !passed) return Object.assign(outcome, { status: 'not-found', reasons: result.history.map((h) => (h.raw.trim() ? redactSecrets(h.feedback).text : /** @type {string} */ (reasons.shift()))) });
 
     // The files must still be the ones that were tested.
     const ctx = { workspace };

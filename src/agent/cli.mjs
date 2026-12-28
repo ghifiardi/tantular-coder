@@ -414,7 +414,14 @@ export async function agentMain(argv, io) {
           say(paint(color, r.after === 'pass' ? '32' : '33', `\nRepaired in ${tries}: ${r.files.map(visible).join(', ')}. Tests now: ${r.after === 'pass' ? 'pass' : 'NOT passing in your folder; read the change, or use /undo'}`));
           say(paint(color, '2', `Passing tests show only what they cover. /undo reverts the change${r.files.length > 1 ? ', one file at a time' : ''}.`));
         } else if (r.status === 'already-passing') say('Your tests already pass, so there is nothing to repair. Add a test that shows the mistake first.');
-        else if (r.status === 'not-found') say(paint(color, '33', `\nNo repair passed your tests in ${tries}. Your files are unchanged. Name other files, or describe the task without /repair.`));
+        else if (r.status === 'not-found') {
+          say(paint(color, '33', `\nNo repair passed your tests in ${tries}. Your files are unchanged.`));
+          (r.reasons ?? []).forEach((why, i) => {
+            say(`  Try ${i + 1}:`);
+            for (const l of visible(why).split('\n').slice(0, 8)) say(paint(color, '2', `    ${l.slice(0, 200)}`));
+          });
+          say('If an error above points to the test and not to your code, check the test. Otherwise name other files, or describe the task without /repair.');
+        }
         else say(paint(color, '33', `\n${r.status === 'declined' ? 'Not applied' : r.status === 'timeout' ? 'Stopped after 30 minutes' : 'Stopped'}. ${r.files.length ? `Already changed: ${r.files.map(visible).join(', ')}` : 'Your files are unchanged.'}`));
       } finally {
         running = null;
