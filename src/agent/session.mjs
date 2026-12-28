@@ -136,7 +136,7 @@ export class AgentSession {
   /**
    * @param {{
    *   workspace: import('../workspace/containment.mjs').Workspace, policy: any, policyHash: string,
-   *   createProvider: () => { provider: import('../providers/provider.mjs').Provider, profile: any },
+   *   createProvider: (thinking?: string) => { provider: import('../providers/provider.mjs').Provider, profile: any },
    *   createEvidence: (task: number) => import('../audit/evidence.mjs').EvidenceLog,
    *   consent: import('../security/consent.mjs').ConsentLedger, approve: Approver,
    *   commands?: import('./commands.mjs').CommandClient|null, approveCommand?: (command: string, signal: AbortSignal) => Promise<Decision>,

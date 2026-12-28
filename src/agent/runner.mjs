@@ -209,6 +209,8 @@ export async function serveCommands(o) {
     }
     const base = path.join(o.dir, next.slice(0, 4));
     const { command } = JSON.parse(readFileSync(`${base}.request.json`, 'utf8'));
-    put(`${base}.result.json`, await runCommand(places, String(command), { wrap, cancelled: () => o.stopped() || existsSync(`${base}.cancel`) }));
+    // A command the system refuses to start (for example, one that is too long) is a failed command, not the end of this helper.
+    const failed = (/** @type {any} */ e) => ({ exit_code: null, signal: null, timed_out: false, cancelled: false, output: `could not start: ${e?.message ?? e}`, ms: 0 });
+    put(`${base}.result.json`, await runCommand(places, String(command), { wrap, cancelled: () => o.stopped() || existsSync(`${base}.cancel`) }).catch(failed));
   }
 }

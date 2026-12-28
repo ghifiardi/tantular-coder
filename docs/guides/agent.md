@@ -53,6 +53,33 @@ tests now and `/test off` stops the automatic runs. The sandbox limits below app
 
 Approvals are remembered in the newest session folder and carried to the next session.
 
+## Repairing failing tests (`/repair`, macOS)
+
+```
+/repair src/prices.js src/tax.js the total is wrong for an empty list
+```
+
+First come one to eight files that may hold the mistake, then what is wrong. You need a test command (`/test`) and a test that
+fails because of the mistake; if your tests pass, nothing is sent to the model.
+
+The agent numbers the lines of those files and asks the model to replace up to six of them. It tries each proposal in a copy
+of the project and gives a failure back to the model, up to four proposals in all. When one passes, you see a diff of every
+file. If you decline one, none is changed. After you approve them the tests run once more in your folder. `/undo` takes back
+one file at a time.
+
+What to know:
+
+- You agree once, at the start, to run your tests against code that you have not read yet. It runs in the sandbox described
+  under [Running commands](#running-commands-macos): no network, and no changes to your files.
+- The copy leaves out `.git` and secret files. `node_modules`, `.venv`, `venv`, `vendor` and `target` are linked, not copied. A
+  project whose tests need Git, or fail for another reason in a copy, cannot be repaired this way.
+- It replaces whole lines. It cannot add files or make large changes: describe those as an ordinary task.
+- Tests cannot be named as files to change. Lines with known secret formats are not sent.
+- It asks the server to switch the model's thinking off, as in the measurement. Some servers ignore that. If the thinking then
+  uses up the whole reply, the agent asks again with more room, and that does not count as a try.
+- If nothing passes, you see why each try failed. Read those errors: sometimes the test is wrong and not the code.
+- Passing tests show only what they cover, so read the diff.
+
 ## Setup
 
 `tantular setup` gets Node.js and a local model ready. If your Node.js is not a version that Tantular Coder is verified
