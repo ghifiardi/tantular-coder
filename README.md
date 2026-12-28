@@ -37,6 +37,30 @@ Then type what you want, for example:
 Answer `y` or `n` to each change, or type what to do instead. `/undo` takes back the last change and `/quit` leaves. All
 commands and options are in the [guide](docs/guides/agent.md).
 
+### Repair failing tests
+
+When a test fails, name the files that hold the mistake and say what is wrong:
+
+```
+/test node --test
+/repair prices.js the total is wrong for an empty list
+```
+
+The model proposes up to four repairs. Each one runs against your tests in a throwaway copy of the project, inside the
+sandbox. Your files stay as they are until a repair passes and you approve it.
+
+We measured this retry method on 27 December 2026 with frozen Tantular Pro, on 600 new tasks with planted bugs from four
+open-source libraries. The rules were fixed before the run.
+
+| Method, same model | Solved out of 600 | Average time |
+|---|---|---|
+| One retry | 270 (45.0%) | 5.2 s |
+| Four plain attempts | 308 (51.3%) | 12.4 s |
+| The method in `/repair` | 343 (57.2%) | 8.1 s |
+
+In that test the model saw only the relevant functions and two failing examples. `/repair` uses the same loop with your own
+files and tests, which has not been measured. These numbers don't show how it does on real projects.
+
 ## Choosing a model
 
 | Model | Where it runs | 12 easy tasks | 12 hard tasks |

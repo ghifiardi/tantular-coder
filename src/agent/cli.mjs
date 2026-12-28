@@ -19,6 +19,7 @@ import { createClock } from '../core/clock.mjs';
 import { newRunId } from '../core/ids.mjs';
 import { ProjectApprovals, readNotes, testCommandIn, isNotes, NOTES_FILE } from './project.mjs';
 import { runEvals } from './evals.mjs';
+import { numberedSource, parseRepair, repairFiles } from './repair-files.mjs';
 import { CommandClient, describeResult } from './commands.mjs';
 import { createHostedProvider } from './hosted.mjs';
 import { createProvider } from '../providers/registry.mjs';
@@ -50,6 +51,7 @@ In the session: type a task, or
   /ask       ask for every edit again            /quit      leave (also Ctrl-D)
   /init      write TANTULAR.md, notes about this project that are used in every session
   /check     look at finished work a second time, with a fresh context: "/check off", "/check on" (default)
+  /repair    fix failing tests: "/repair file.py what is wrong". Tries up to 4 repairs in a copy, then asks you
   /test      run the tests; "/test <command>" sets the command that runs after every change; "/test off"
 Ctrl-C stops the current task. /quit works at any time; other text typed while it works is ignored.
 On macOS the agent can run commands such as your tests. You approve each one, and it runs in a sandbox:
@@ -190,8 +192,8 @@ export async function agentMain(argv, io) {
 
     const { policy, hash: policyHash } = loadPolicy();
     const workspace = Workspace.open(wsPath, { excludeIgnored: policy.workspace.excludeIgnored, denyHardlinks: policy.workspace.denyHardlinks });
-    const make = () => {
-      if (hosted) return createHostedProvider({ kind: /** @type {any} */ (kind), baseUrl: hosted, model: /** @type {string} */ (v.model), apiKeyEnv: v['api-key-env'], reasoning, maxResponseBytes: policy.inference.maxResponseBytes });
+    const make = (/** @type {string} */ thinking = reasoning) => {
+      if (hosted) return createHostedProvider({ kind: /** @type {any} */ (kind), baseUrl: hosted, model: /** @type {string} */ (v.model), apiKeyEnv: v['api-key-env'], reasoning: thinking, maxResponseBytes: policy.inference.maxResponseBytes });
       const made = createProvider({
         kind, profileId: v.profile ?? (kind === 'vertex-ai' ? 'gemini-helium' : 'tantular-latest'), maxResponseBytes: policy.inference.maxResponseBytes,
         vertexProject: v['vertex-project'], vertexLocation: v['vertex-location'], accessTokenEnv: v['access-token-env'],
@@ -392,6 +394,33 @@ export async function agentMain(argv, io) {
       }
     };
 
+    const repairTask = async (/** @type {string} */ arg) => {
+      if (noCommands) return say(`Not available: ${visible(noCommands)}.`);
+      if (!arg) return say('Name the files with the mistake, then say what is wrong:\n  /repair prices.js the total is wrong for an empty list');
+      const tests = approvals.mine.test;
+      if (!tests) return say('A repair is checked with your tests. Set them first, for example: /test node --test');
+      const { paths, goal } = parseRepair(workspace, arg);
+      if (!paths.length) return say('Start with the files that hold the mistake: /repair prices.js the total is wrong for an empty list');
+      numberedSource(workspace, paths); // refuse tests, secrets and binary files before asking
+      say(`\n${paint(color, '1', 'Repair')} ${paths.map(visible).join(', ')}: ${visible(goal)}`);
+      say(`The model reads these files and proposes up to 4 repairs. Each is tested in a throwaway copy, in the sandbox, with:`);
+      for (const l of visible(tests).split('\n')) say(paint(color, '36', `  $ ${l}`));
+      if (!(await yes('Your files stay as they are until you approve the result. Start?'))) return say('Nothing was started.');
+      running = new AbortController();
+      try {
+        const r = await repairFiles(session, { paths, goal, tests, onStep: (s) => say(paint(color, '2', `  · ${s} ...`)) }, running.signal);
+        const tries = `${r.attempts} ${r.attempts === 1 ? 'try' : 'tries'}`;
+        if (r.status === 'repaired') {
+          say(paint(color, r.after === 'pass' ? '32' : '33', `\nRepaired in ${tries}: ${r.files.map(visible).join(', ')}. Tests now: ${r.after === 'pass' ? 'pass' : 'NOT passing in your folder; read the change, or use /undo'}`));
+          say(paint(color, '2', `Passing tests show only what they cover. /undo reverts the change${r.files.length > 1 ? ', one file at a time' : ''}.`));
+        } else if (r.status === 'already-passing') say('Your tests already pass, so there is nothing to repair. Add a test that shows the mistake first.');
+        else if (r.status === 'not-found') say(paint(color, '33', `\nNo repair passed your tests in ${tries}. Your files are unchanged. Name other files, or describe the task without /repair.`));
+        else say(paint(color, '33', `\n${r.status === 'declined' ? 'Not applied' : r.status === 'timeout' ? 'Stopped after 30 minutes' : 'Stopped'}. ${r.files.length ? `Already changed: ${r.files.map(visible).join(', ')}` : 'Your files are unchanged.'}`));
+      } finally {
+        running = null;
+      }
+    };
+
     if (v.goal !== undefined) return await doTask(v.goal);
     await checkProject();
     while (!quitting) {
@@ -401,7 +430,7 @@ export async function agentMain(argv, io) {
       if (!t) continue;
       if (isQuit(t.split('\n')[0])) break;
       if (t.includes('\n')) {
-        if (/^\s*\/(help|auto|ask|check|changes|undo|test|init|quit|exit)(\s|$)/m.test(t)) {
+        if (/^\s*\/(help|auto|ask|check|changes|undo|test|repair|init|quit|exit)(\s|$)/m.test(t)) {
           say('That was several lines with a / command in them. Nothing was done: enter / commands one at a time.');
           continue;
         }
@@ -423,6 +452,7 @@ export async function agentMain(argv, io) {
           const c = session.undo();
           say(c ? `Undone: ${c.kind} ${visible(c.rel)}` : 'Nothing to undo.');
         } else if (t === '/test' || t.startsWith('/test ')) await testCommand(t.slice(5).trim());
+        else if (t === '/repair' || t.startsWith('/repair ')) await repairTask(t.slice(7).trim());
         else if (t === '/init') await doTask(INIT_GOAL);
         else if (t.startsWith('/')) say('Unknown command. /help lists them.');
         else await doTask(t);
