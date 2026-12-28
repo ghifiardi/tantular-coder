@@ -4,10 +4,10 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { makeWorkspace, tempDir, CANARY } from '../helpers/fs.mjs';
-import { macSandbox, serveCommands } from '../../src/agent/runner.mjs';
+import { macSandbox, runCommand, serveCommands } from '../../src/agent/runner.mjs';
 import { CommandClient } from '../../src/agent/commands.mjs';
 import { AgentSession } from '../../src/agent/session.mjs';
-import { applyLines, condense, numberedSource, parseRepair, repairFiles } from '../../src/agent/repair-files.mjs';
+import { applyLines, condense, numberedSource, parseRepair, repairFiles, testInCopy } from '../../src/agent/repair-files.mjs';
 import { filterEdits } from '../../src/agent/repair.mjs';
 import { Workspace } from '../../src/workspace/containment.mjs';
 import { loadPolicy } from '../../src/security/policy/policy-engine.mjs';
@@ -20,6 +20,13 @@ const open = (_p, script) => ({ file: '/bin/bash', args: ['--noprofile', '--norc
 const reply = (edits) => ({ response: { content: typeof edits === 'string' ? edits : JSON.stringify(edits) } });
 const TESTS = 'grep -qx 2 v.txt && grep -qx b lib/w.txt';
 const FILES = { 'v.txt': 'keep\n1\n', 'lib/w.txt': 'a\n' };
+
+function places(files) {
+  const w = makeWorkspace(files);
+  const dir = path.join(tempDir('tc-repair-'), 'commands');
+  mkdirSync(path.join(dir, 'scratch'), { recursive: true, mode: 0o700 });
+  return { ...w, p: { workspace: w.root, dir, scratch: path.join(dir, 'scratch') } };
+}
 
 async function withRepair(script, fn, { files = FILES, tests = TESTS, extra = {}, setup, wrap = open } = {}) {
   const w = makeWorkspace(files);
@@ -184,4 +191,57 @@ test('repair: the error reaches the model, not the stack below it', () => {
   assert.equal(condense(node, 500), 'node:assert:95\n  throw new AssertionError(obj);\n  ^\nAssertionError: Garam\n2 !== 1500\nNode.js v22');
   const long = condense(`first ${'x'.repeat(5000)} last`, 100);
   assert.ok(long.length <= 100 && long.startsWith('first') && long.endsWith('last'));
+});
+
+test('repair: a large, mostly blank file is repaired, and only the new line is in the command', async () => {
+  const big = `keep\n1\n${'\n'.repeat(300_000)}end`;
+  await withRepair([reply([[2, '2']])], async (s) => {
+    const r = await s.go(['v.txt']);
+    assert.deepEqual([r.status, r.attempts, r.after], ['repaired', 1, 'pass']);
+    assert.equal(s.read('v.txt'), big.replace('1', '2'));
+    const sent = readFileSync(path.join(s.dir, '0003.request.json'), 'utf8');
+    assert.ok(sent.length < 3000 && !sent.includes(Buffer.from('keep').toString('base64')));
+  }, { files: { 'v.txt': big }, tests: 'sed -n 2p v.txt | grep -qx 2 && [ "$(wc -l < v.txt)" -eq 300002 ] && tail -c 3 v.txt | grep -q end' });
+});
+
+test('repair: the tested copy holds exactly what would be applied, at every place in a file', async () => {
+  for (const text of ['a\nb\nc\n', 'a\nb\nc', 'a\r\n\r\nb\r\nc', 'a', '\n\na\n\n']) {
+    const w = places({ "it's.txt": text });
+    try {
+      const src = numberedSource(Workspace.open(w.root), ["it's.txt"]);
+      const ids = Object.keys(src.lines).map(Number);
+      for (const pick of [...ids.map((i) => [i]), ids, [...ids].reverse()]) {
+        for (const line of ['new "$x" é', '']) {
+          const edits = pick.map((i) => [i, line]);
+          const r = await runCommand(w.p, testInCopy("base64 < \"it's.txt\"", src, edits), { wrap: open });
+          assert.equal(r.exit_code, 0, r.output);
+          assert.equal(Buffer.from(r.output, 'base64').toString(), applyLines(src, edits).get("it's.txt"), JSON.stringify([text, edits]));
+        }
+      }
+    } finally {
+      w.cleanup();
+    }
+  }
+});
+
+test('repair: a secret in long test output is recognised before the output is shortened', async () => {
+  // The secret straddles the place where the last 1500 characters begin.
+  const tests = `head -c 3000 /dev/zero | tr '\\0' x; printf ' %s ' ${CANARY.github}; head -c ${1500 - CANARY.github.length + 4} /dev/zero | tr '\\0' y; exit 1`;
+  await withRepair([reply('no'), reply('no'), reply('no'), reply([[2, '3']])], async (s) => {
+    const r = await s.go(['v.txt']);
+    const all = JSON.stringify([s.provider.requests, r.reasons]);
+    assert.equal(r.status, 'not-found');
+    assert.equal(all.includes(CANARY.github.slice(8, 30)), false);
+  }, { tests });
+});
+
+test('commands: one that cannot start is reported, and the helper goes on', async () => {
+  await withRepair([], async (s) => {
+    const c = s.session.o.commands;
+    const signal = new AbortController().signal;
+    const r = await c.wait(c.start(`: ${'x'.repeat(4_000_000)}`), signal);
+    assert.equal(r.exit_code, null);
+    assert.match(r.output, /could not start/);
+    assert.equal((await c.wait(c.start('echo ok'), signal)).output, 'ok\n');
+  });
 });

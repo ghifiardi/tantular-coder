@@ -99,10 +99,32 @@ export function applyLines(source, edits) {
 
 /**
  * The approved test command, run in a throwaway copy of the project with some files replaced.
- * File contents travel as base64 and paths are quoted, so nothing in them is read as a command.
- * @param {string} tests @param {Map<string, string>} changed
+ * Only the new lines travel in the command, as base64: a whole file could exceed the system's limit for one argument, and
+ * may hold secrets. The rest is read from the project. Paths are quoted, so nothing in them is read as a command.
+ * @param {string} tests @param {ReturnType<typeof numberedSource>} source @param {[number, string][]} edits
  */
-export function testInCopy(tests, changed) {
+export function testInCopy(tests, source, edits) {
+  /** @type {Map<string, { index: number, line: string }[]>} */
+  const byFile = new Map();
+  for (const [id, line] of edits) {
+    const at = /** @type {{ rel: string, index: number }} */ (source.places.get(id));
+    byFile.set(at.rel, [...(byFile.get(at.rel) ?? []), { index: at.index, line }]);
+  }
+  const writes = [...byFile].map(([rel, rows]) => {
+    const old = /** @type {string} */ (source.files.get(rel)).split('\n');
+    const from = `"$project"/${quote(rel)}`;
+    const parts = [];
+    let next = 0; // the first old line that is not written yet, counted from 0
+    for (const { index, line } of rows.sort((a, b) => a.index - b.index)) {
+      if (index > next) parts.push(`tail -n +${next + 1} ${from} | head -n ${index - next}`);
+      const text = `${line}${old[index].endsWith('\r') ? '\r' : ''}${index < old.length - 1 ? '\n' : ''}`;
+      if (text) parts.push(`printf %s ${Buffer.from(text, 'utf8').toString('base64')} | base64 --decode`);
+      next = index + 1;
+    }
+    if (next < old.length) parts.push(`tail -n +${next + 1} ${from}`);
+    const to = quote(`./${rel}`);
+    return `chmod u+w ${to} && { ${parts.join('; ') || ':'}; } > ${to} || exit ${COPY_FAILED}`;
+  });
   return [
     'project="$PWD"; copy="$TMPDIR/repair-copy"; chmod -R u+w "$copy" 2>/dev/null; rm -rf "$copy"',
     `mkdir "$copy" || exit ${COPY_FAILED}`,
@@ -111,7 +133,7 @@ export function testInCopy(tests, changed) {
     `  case "$f" in .git|.tantular-coder) ;; ${LINKED}) ln -s "$project/$f" "$copy/$f" ;; *) cp -R "./$f" "$copy/" 2>/dev/null ;; esac`,
     'done',
     `cd "$copy" || exit ${COPY_FAILED}`,
-    ...[...changed].map(([rel, text]) => `chmod u+w ${quote(`./${rel}`)} && printf %s ${Buffer.from(text, 'utf8').toString('base64')} | base64 --decode > ${quote(`./${rel}`)} || exit ${COPY_FAILED}`),
+    ...writes,
     '(', tests, ')',
     'code=$?; cd /; rm -rf "$copy" 2>/dev/null; exit $code',
   ].join('\n');
@@ -149,8 +171,8 @@ export async function repairFiles(session, task, signal) {
     stop.throwIfAborted();
     return r;
   };
-  const inCopy = async (/** @type {string} */ phase, /** @type {Map<string, string>} */ changed) => {
-    const r = await run(phase, testInCopy(task.tests, changed));
+  const inCopy = async (/** @type {string} */ phase, /** @type {[number, string][]} */ edits) => {
+    const r = await run(phase, testInCopy(task.tests, source, edits));
     if (r.exit_code === COPY_FAILED) throw new TantularError('REPAIR_COPY', 'could not make a copy of the project to test in');
     return r;
   };
@@ -163,7 +185,7 @@ export async function repairFiles(session, task, signal) {
 
     step('Running your tests');
     if ((await run('before', task.tests)).exit_code === 0) return Object.assign(outcome, { status: 'already-passing' });
-    const broken = await inCopy('before-copy', new Map());
+    const broken = await inCopy('before-copy', []);
     if (broken.exit_code === 0) throw new TantularError('REPAIR_COPY', 'the tests fail in your folder but pass in a copy of it, so a repair cannot be checked there');
 
     const prompt = [
@@ -203,9 +225,8 @@ export async function repairFiles(session, task, signal) {
       if (!res.content.trim()) reasons.push(res.finishReason === 'length' ? 'the model ran out of room before it answered' : 'the model gave an empty answer');
       return res.content;
     }, async (/** @type {{ edits: [number, string][] }} */ { edits }) => {
-      const changed = applyLines(source, edits);
-      const r = await inCopy(`attempt-${outcome.attempts}`, changed);
-      if (r.exit_code === 0) passed = changed;
+      const r = await inCopy(`attempt-${outcome.attempts}`, edits);
+      if (r.exit_code === 0) passed = applyLines(source, edits);
       return { passed: r.exit_code === 0, feedback: report(r, 500) };
     });
     if (!result.passed || !passed) return Object.assign(outcome, { status: 'not-found', reasons: result.history.map((h) => (h.raw.trim() ? redactSecrets(h.feedback).text : /** @type {string} */ (reasons.shift()))) });
