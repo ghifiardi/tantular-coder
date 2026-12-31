@@ -1,0 +1,55 @@
+name: Laporkan masalah / Report a problem
+description: Ada yang tidak berjalan di Tantular Coder atau Tantular Pro? / Something not working in Tantular Coder or Tantular Pro?
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Terima kasih sudah mencoba Tantular. Tulis dalam Bahasa Indonesia atau Inggris.
+
+        Thank you for trying Tantular. Write in Indonesian or English.
+
+        **Halaman ini publik.** Jangan tempelkan kata sandi, kunci API, alamat server, data pribadi, atau kode rahasia. **This page is public.** Do not paste passwords, API keys, server addresses, private data or confidential code.
+  - type: dropdown
+    id: product
+    attributes:
+      label: Apa yang Anda pakai? / What did you use?
+      multiple: true
+      options:
+        - Tantular Coder
+        - Tantular Pro 35b (32K)
+        - Tantular Pro 35b-128k (128K)
+        - Tantular 9B atau Lite / Tantular 9B or Lite
+        - Lainnya atau tidak tahu / Other or not sure
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: Apa yang terjadi? / What happened?
+      description: Tulis apa yang Anda minta, apa hasilnya, dan apa yang Anda harapkan. / Write what you asked for, what you got, and what you expected.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Bagaimana cara mengulanginya? / How can we see it too?
+      description: Langkah singkat atau contoh kecil sudah cukup. / A few steps or a small example is enough.
+  - type: textarea
+    id: error
+    attributes:
+      label: Pesan error / Error message
+      description: Hapus dulu kunci, nama, dan alamat server. / Remove keys, names and server addresses first.
+      render: text
+  - type: input
+    id: computer
+    attributes:
+      label: Komputer dan aplikasi / Computer and app
+      placeholder: "Contoh / Example: MacBook M3 24 GB, OpenCode, Ollama 0.40"
+  - type: checkboxes
+    id: private
+    attributes:
+      label: Sebelum mengirim / Before you send
+      options:
+        - label: Saya sudah menghapus kata sandi, kunci, dan data pribadi. / I have removed passwords, keys and private data.
+          required: true

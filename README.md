@@ -133,6 +133,15 @@ These limits are enforced by the program, not by asking the model nicely, but th
 - It needs Node.js 22.24.0 or 22.17.0 exactly, because its confinement is verified for those versions.
 - There is no app and no editor extension, only the terminal.
 
+## Found a problem?
+
+Tell us in the [issues](https://github.com/ghifiardi/tantular-coder/issues/new/choose), in Indonesian or English. This is
+also the place for problems with the Tantular Pro model. Issues are public, so leave out passwords, API keys, server
+addresses and private data. For a security problem, follow [`SECURITY.md`](SECURITY.md) instead.
+
+*Menemukan masalah? Ceritakan lewat [tautan ini](https://github.com/ghifiardi/tantular-coder/issues/new/choose), boleh dalam
+Bahasa Indonesia. Halamannya publik, jadi jangan sertakan kata sandi, kunci API, alamat server, atau data pribadi.*
+
 ---
 
 # The read-only commands
