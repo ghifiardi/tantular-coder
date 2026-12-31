@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Masalah keamanan / Security problem
+    url: https://github.com/ghifiardi/tantular-coder/security/policy
+    about: Jangan laporkan di halaman publik. Baca caranya di sini. / Please do not report it in a public issue. Read how here.
