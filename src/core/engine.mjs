@@ -141,7 +141,6 @@ export function validateGoal(goal) {
 }
 
 export async function runTask(opts) {
-  const started = performance.now();
   const telemetry = new Telemetry();
   const budget = new BudgetTracker(/** @type {any} */ (opts.budgets), { signal: opts.signal });
   /**
@@ -149,7 +148,7 @@ export async function runTask(opts) {
    * as well as the deadline timer, because the timer can still be pending when the time is already
    * spent: after host suspension, a blocked event loop, or a request timer that fires just before it.
    */
-  const remainingRunMs = () => Math.floor(opts.budgets.timeout_seconds * 1000 - (performance.now() - started));
+  const remainingRunMs = () => Math.floor(budget.deadline.remainingMs());
   const runDeadlineReached = () => budget.timedOut || remainingRunMs() < 1;
   const requestTimeoutFor = (/** @type {number} */ remaining) => Math.max(1, Math.floor(Math.min(opts.requestTimeoutMs ?? PER_REQUEST_TIMEOUT_MS, remaining)));
   const agent = opts.mode === 'agent' ? opts.agent : undefined;

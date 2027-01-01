@@ -962,7 +962,19 @@ test('H07 agent approvals: an answer after the deadline or a cancellation applie
       const r = await s.session.run('fix');
       assert.equal(r.status, 'completed', r.reason);
       assert.match(s.read('src/math.js'), /a \+ b/);
-      assert.equal(s.providers[0].requests[1].limits.timeoutMs, 1000, 'the next request gets the second that is left');
+      assert.equal(s.providers[0].requests[1].limits.timeoutMs, 600_000, 'the wait did not use up the time of the next request');
+      assertRecorded(s, r, 2);
+    } finally {
+      s.cleanup();
+    }
+  });
+  await t.test('time spent waiting for several answers does not add up, but the time of the work does', async () => {
+    const work = LIMIT - 300;
+    const s = setup({ scripts: [[() => { clock.advance(work); return both; }, say('Done.')]], approve: () => { clock.advance(LIMIT - 1); return { approve: true }; } });
+    try {
+      const r = await s.session.run('fix');
+      assert.deepEqual([r.status, s.asked.length], ['completed', 2]);
+      assert.equal(s.providers[0].requests[1].limits.timeoutMs, 300_000, 'only the work was counted');
       assertRecorded(s, r, 2);
     } finally {
       s.cleanup();
