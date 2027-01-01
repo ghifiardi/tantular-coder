@@ -172,6 +172,13 @@ the owner authorizes that exception.
 - Tool calls are validated and authorized exactly as for every other provider. Patch proposals go
   to `<EV>/proposals/` (standard evidence) or the command output only.
 
+## Gemini 4 Carbon
+
+`--profile gemini-4-carbon` (or `bin/tantular <folder> --carbon`) uses the same provider, inputs and consent.
+The coding agent (`bin/tantular`) passed one small live test with it on 1 January 2027: a one-line bug fix at the
+`global` location. `analyze`, `plan` and `propose` are **not live-verified** with Carbon. The one difference: Carbon refuses `MINIMAL` thinking with HTTP 400, so
+`--reasoning off`/`auto` sends `LOW`; `on` sends `MEDIUM`. Thinking tokens count toward the output budget.
+
 ## Limitations
 
 - **Not live-verified.** No request has been sent to Google from this implementation. Field names
@@ -192,7 +199,7 @@ the owner authorizes that exception.
   and, next to it, `provider_applied`: `sampling_applied: false`, the `thinkingLevel` actually sent
   (`MINIMAL` for `--reasoning off`/`auto`, `MEDIUM` for `on`) and the `maxOutputTokens` sent. These
   fields are kept at the minimal evidence level.
-- **Only `gemini-helium`** and only project IDs. Other Gemini models, project numbers, API keys,
+- **Only `gemini-helium` and `gemini-4-carbon`**, and only project IDs. Other Gemini models, project numbers, API keys,
   service-account key files and application-default credentials are not supported.
 - A conversation does not carry over to another run, model or provider, and a run cannot be
   resumed.
