@@ -35,7 +35,7 @@ export const VERTEX_LOCATIONS = Object.freeze({
 });
 export const VERTEX_DEFAULT_LOCATION = 'global';
 /** Models this provider will address. A profile for any other model is refused. */
-export const VERTEX_MODELS = Object.freeze(['gemini-helium']);
+export const VERTEX_MODELS = Object.freeze(['gemini-helium', 'gemini-4-carbon']);
 export const THINKING_LEVELS = Object.freeze(['minimal', 'low', 'medium', 'high', 'xhigh']);
 
 /** Hard ceiling on the output budget sent in one request (thinking tokens count toward it). */

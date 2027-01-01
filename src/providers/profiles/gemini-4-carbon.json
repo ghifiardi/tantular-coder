@@ -1,0 +1,39 @@
+{
+  "id": "gemini-4-carbon",
+  "provider": "vertex-ai",
+  "model": "gemini-4-carbon",
+  "explicitSelectionOnly": true,
+  "pinModel": true,
+  "declaredLocality": "remote",
+  "requireRemoteLocality": true,
+  "status": "documented-not-live-verified",
+  "capabilities": {
+    "nativeToolCalls": true,
+    "toolCallArgsFormat": "object",
+    "reasoning": {
+      "control": "gemini-thinking-level",
+      "levels": [
+        "low",
+        "medium"
+      ],
+      "defaultOn": true,
+      "historyPolicy": "strip"
+    },
+    "maxContextTokens": 1048576,
+    "seed": false,
+    "streaming": false,
+    "cloudBacked": true,
+    "decodingMode": "unknown"
+  },
+  "thinking": {
+    "off": "low",
+    "on": "medium"
+  },
+  "defaults": {
+    "contextTokens": 8192,
+    "maxOutputTokens": 3072,
+    "temperature": 0,
+    "keepAlive": null
+  },
+  "notes": "Optional Google Gemini 4 Carbon on Vertex AI (--provider vertex-ai). Explicit opt-in only: selected with --profile, and nothing falls back to it. Always remote and billed by Google Cloud. NOT live-verified. Thinking cannot be turned off, and this model refuses MINIMAL with HTTP 400, so --reasoning off/auto sends thinkingLevel LOW and --reasoning on sends MEDIUM; thinking tokens count toward the output budget. Everything else is as for gemini-helium: see docs/guides/gemini-helium.md."
+}

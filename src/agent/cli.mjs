@@ -37,7 +37,8 @@ Usage: tantular setup                       (first time: get a model that runs o
   --hosted                 Use the model on your own server; asks before sending code
   --setup-hosted           Save or change that server's address, model and key
   --helium                 Use Gemini Helium on Vertex AI (remote, billed); asks before sending code
-  --vertex-project <id>    Google Cloud project for --helium (or set TANTULAR_VERTEX_PROJECT)
+  --carbon                 Use Gemini 4 Carbon on Vertex AI (remote, billed); asks before sending code
+  --vertex-project <id>    Google Cloud project for --helium or --carbon (or set TANTULAR_VERTEX_PROJECT)
   --goal, -g <text>        Do one task, then exit
   --eval                   Score the chosen model on 12 small coding tasks (macOS)
   --eval-hard              The same with 12 hard tasks, in JavaScript and Python

@@ -123,7 +123,7 @@ test('profile discovery: the deployment profile is built in and the generic ZAYA
   // the opt-in rules are scoped to a closed list: the deployment-specific Bifrost profiles and the
   // optional Vertex AI profile (covered by vertex-ai-helium.test.mjs). No other built-in profile sets them
   const optIn = [...profiles.values()].filter((x) => x.explicitSelectionOnly || x.pinModel || x.requireRemoteLocality).map((x) => x.id).sort();
-  assert.deepEqual(optIn, [QWEN_BIFROST_ID, PROFILE_ID, 'gemini-helium'].sort());
+  assert.deepEqual(optIn, [QWEN_BIFROST_ID, PROFILE_ID, 'gemini-helium', 'gemini-4-carbon'].sort());
   for (const other of profiles.values()) {
     if (!optIn.includes(other.id)) assert.ok(!other.explicitSelectionOnly && !other.pinModel && !other.requireRemoteLocality, other.id);
   }

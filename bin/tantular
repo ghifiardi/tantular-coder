@@ -164,6 +164,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     -h|--help) exec "$node" "$install/bin/tantular-agent.mjs" --help ;;
     --helium) helium=1; shift ;;
+    --carbon) helium=1; profile=1; args+=(--profile gemini-4-carbon); shift ;;
     --hosted) hosted=1; shift ;;
     --no-check) args+=(--no-check); shift ;;
     --eval) eval=1; args+=(--eval); shift ;;
@@ -178,7 +179,7 @@ while [ $# -gt 0 ]; do
 done
 [ -d "$folder" ] || { echo "error: no such folder: $folder" >&2; exit 2; }
 
-[ "$helium$hosted" != 11 ] || { echo "error: choose --helium or --hosted" >&2; exit 2; }
+[ "$helium$hosted" != 11 ] || { echo "error: choose one of --helium, --carbon or --hosted" >&2; exit 2; }
 
 if [ "$hosted" = 1 ]; then
   [ -f "$conf" ] || { echo "error: no server saved yet. Run: tantular --setup-hosted" >&2; exit 2; }
@@ -199,7 +200,7 @@ fi
 
 if [ "$helium" = 1 ]; then
   # The project is never taken from the active gcloud configuration, which may be a production one.
-  [ -n "$project" ] || { echo "error: --helium needs --vertex-project <id> (or TANTULAR_VERTEX_PROJECT)" >&2; exit 2; }
+  [ -n "$project" ] || { echo "error: a Google model needs --vertex-project <id> (or TANTULAR_VERTEX_PROJECT)" >&2; exit 2; }
   TANTULAR_VERTEX_TOKEN="$(gcloud auth print-access-token)" || { echo "error: could not get a Google access token (try: gcloud auth login)" >&2; exit 2; }
   export TANTULAR_VERTEX_TOKEN
   args+=(--provider vertex-ai --vertex-project "$project" --access-token-env TANTULAR_VERTEX_TOKEN)
