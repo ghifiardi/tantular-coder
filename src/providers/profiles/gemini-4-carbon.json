@@ -6,7 +6,7 @@
   "pinModel": true,
   "declaredLocality": "remote",
   "requireRemoteLocality": true,
-  "status": "documented-not-live-verified",
+  "status": "deployment-verified-partial",
   "capabilities": {
     "nativeToolCalls": true,
     "toolCallArgsFormat": "object",
@@ -35,5 +35,5 @@
     "temperature": 0,
     "keepAlive": null
   },
-  "notes": "Optional Google Gemini 4 Carbon on Vertex AI (--provider vertex-ai). Explicit opt-in only: selected with --profile, and nothing falls back to it. Always remote and billed by Google Cloud. NOT live-verified. Thinking cannot be turned off, and this model refuses MINIMAL with HTTP 400, so --reasoning off/auto sends thinkingLevel LOW and --reasoning on sends MEDIUM; thinking tokens count toward the output budget. Everything else is as for gemini-helium: see docs/guides/gemini-helium.md."
+  "notes": "Optional Google Gemini 4 Carbon on Vertex AI (--provider vertex-ai). Explicit opt-in only: selected with --profile, and nothing falls back to it. Always remote and billed by Google Cloud. The coding agent passed one small live test (2027-01-01, global location); analyze, plan and propose are NOT live-verified. Thinking cannot be turned off, and this model refuses MINIMAL with HTTP 400, so --reasoning off/auto sends thinkingLevel LOW and --reasoning on sends MEDIUM; thinking tokens count toward the output budget. Everything else is as for gemini-helium: see docs/guides/gemini-helium.md."
 }

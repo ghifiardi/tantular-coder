@@ -175,7 +175,8 @@ the owner authorizes that exception.
 ## Gemini 4 Carbon
 
 `--profile gemini-4-carbon` (or `bin/tantular <folder> --carbon`) uses the same provider, inputs and consent.
-It is also **not live-verified**. The one difference: Carbon refuses `MINIMAL` thinking with HTTP 400, so
+The coding agent (`bin/tantular`) passed one small live test with it on 1 January 2027: a one-line bug fix at the
+`global` location. `analyze`, `plan` and `propose` are **not live-verified** with Carbon. The one difference: Carbon refuses `MINIMAL` thinking with HTTP 400, so
 `--reasoning off`/`auto` sends `LOW`; `on` sends `MEDIUM`. Thinking tokens count toward the output budget.
 
 ## Limitations

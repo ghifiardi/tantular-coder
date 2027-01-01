@@ -16,7 +16,7 @@ bin/tantular <folder> --profile tantular-cyber         # another local profile
 bin/tantular --setup-hosted                            # save your own server's address, model, key
 bin/tantular <folder> --hosted                         # use the model on that server
 bin/tantular <folder> --helium --vertex-project <id>   # Gemini Helium: remote and billed
-bin/tantular <folder> --carbon --vertex-project <id>   # Gemini 4 Carbon: the same, not live-verified
+bin/tantular <folder> --carbon --vertex-project <id>   # Gemini 4 Carbon: the same; one small live test so far
 bin/tantular <folder> -g "Fix the failing date parser" # one task, then exit
 ```
 
