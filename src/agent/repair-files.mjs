@@ -11,6 +11,7 @@ import { applyChange, planChange, undoChange } from './edit-tools.mjs';
 import { describeResult } from './commands.mjs';
 import { buildManifest } from '../audit/manifest.mjs';
 import { sha256 } from '../audit/evidence.mjs';
+import { Deadline } from '../core/deadline.mjs';
 import { TantularError } from '../core/errors.mjs';
 import { sensitivePathFlags } from '../patch/sensitive-paths.mjs';
 import { redactSecrets } from '../security/redaction/redact.mjs';
@@ -151,8 +152,8 @@ export async function repairFiles(session, task, signal) {
   if (!commands) throw new TantularError('REPAIR_UNAVAILABLE', 'repairs are checked by running your tests, and commands are off');
   if (!task.paths.length || task.paths.length > MAX_FILES) throw new TantularError('REPAIR_INVALID', `name 1 to ${MAX_FILES} files`);
   const source = numberedSource(workspace, task.paths);
-  const limit = AbortSignal.timeout(TIME_LIMIT_MS);
-  const stop = AbortSignal.any([signal, limit]);
+  const limit = new Deadline(TIME_LIMIT_MS);
+  const stop = AbortSignal.any([signal, limit.signal]);
 
   // Measured with thinking off, and a thinking model would use up the short answer.
   const { provider, profile } = session.o.createProvider('off');
@@ -236,7 +237,7 @@ export async function repairFiles(session, task, signal) {
     const changes = [...passed].map(([path, replace]) => planChange('edit_file', { path, find: /** @type {string} */ (source.files.get(path)), replace }, ctx));
     step('Your tests pass with this change. Your files are still unchanged');
     for (const c of changes) {
-      const d = await session.o.approve(c, stop);
+      const d = await limit.whileWaiting(async () => session.o.approve(c, stop));
       stop.throwIfAborted();
       if (!d.approve) return Object.assign(outcome, { status: 'declined' });
       evidence.record('edit.approved', { path: c.rel, sha256: c.key, reason: d.source === 'auto' ? 'auto' : 'operator' });
@@ -264,7 +265,7 @@ export async function repairFiles(session, task, signal) {
     return outcome;
   } catch (e) {
     if (!stop.aborted) throw e;
-    if (outcome.status !== 'repaired') outcome.status = limit.aborted && !signal.aborted ? 'timeout' : 'cancelled';
+    if (outcome.status !== 'repaired') outcome.status = limit.signal.aborted && !signal.aborted ? 'timeout' : 'cancelled';
     return outcome;
   } finally {
     evidence.record('run.finished', { status: outcome.status, attempts: outcome.attempts, files: outcome.files });

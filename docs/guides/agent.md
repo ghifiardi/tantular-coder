@@ -173,7 +173,7 @@ sandbox. One run is a rough indication: a difference of one or two tasks can be 
 - **Evidence.** Every task writes a hash-chained log under `~/.tantular-coder/agent-sessions/`, checked
   with `tantular-coder verify-evidence <session>/task-0001`.
 
-Limits per pass (a task is one pass, plus up to two for the second look): 30 steps, 60 tool calls, 30 minutes (including the time you take to answer), 4 MiB
+Limits per pass (a task is one pass, plus up to two for the second look): 30 steps, 60 tool calls, 30 minutes (not counting the time you take to answer; one question waits at most 30 minutes), 4 MiB
 read, and per reply the output that the context has left (4096 to 24576 tokens). These are higher than the read-only commands' caps.
 
 ## Limitations

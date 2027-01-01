@@ -274,7 +274,7 @@ export class AgentSession {
           return n;
         },
         beforeToolCall: async (call, toolCtx, step) => {
-          const stop = toolCtx.budget.signal; // the operator's Ctrl-C and the task's time limit: waiting for an answer counts
+          const stop = toolCtx.budget.signal; // the operator's Ctrl-C and the task's time limit, which stands still while a question waits for its answer
           const { stopRequested } = toolCtx; // also sees time that is spent before the signal could fire
           this.o.onTool?.(call.name, call.arguments);
           if (stopRequested()) return null; // the engine ends the run: nothing is asked, started or recorded for this call
@@ -284,7 +284,7 @@ export class AgentSession {
               seen.add(key);
               repeats = 0;
               if (call.name !== 'run_command') return null;
-              const d = await /** @type {NonNullable<typeof this.o.approveCommand>} */ (this.o.approveCommand)(call.arguments.command, stop);
+              const d = await toolCtx.budget.deadline.whileWaiting(async () => /** @type {NonNullable<typeof this.o.approveCommand>} */ (this.o.approveCommand)(call.arguments.command, stop));
               if (!d.approve) return { rule: 'operator-declined', message: `NOT RUN: the operator declined this command.${d.reason ? ` Reason: ${d.reason}` : ''}` };
               commandApprovals.add(call.arguments.command);
               evidence.record('command.approved', { step, call_id: call.id, tool: call.name, reason: d.source === 'auto' ? 'auto' : 'operator' });
@@ -312,7 +312,7 @@ export class AgentSession {
             before = this.tests;
           }
           if (stopRequested()) return null; // planning or the tests took time: too late to ask
-          const d = await this.o.approve(c, stop);
+          const d = await toolCtx.budget.deadline.whileWaiting(async () => this.o.approve(c, stop));
           if (!d.approve) pass.declined.push(`${c.kind} ${c.rel}${d.reason ? `: ${d.reason}` : ''}`);
           if (!d.approve) return { rule: 'operator-declined', message: `NOT APPLIED: the operator declined this change to ${c.rel}.${d.reason ? ` Reason: ${d.reason}` : ''}` };
           approvals.add(c.key);

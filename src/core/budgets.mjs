@@ -1,4 +1,5 @@
 // @ts-check
+import { Deadline } from './deadline.mjs';
 import { BudgetError } from './errors.mjs';
 
 /**
@@ -73,7 +74,8 @@ export class BudgetTracker {
     this.toolCalls = 0;
     this.bytesRead = 0;
     this.policyDenials = 0;
-    this.timeoutSignal = AbortSignal.timeout(budgets.timeout_seconds * 1000);
+    this.deadline = new Deadline(budgets.timeout_seconds * 1000);
+    this.timeoutSignal = this.deadline.signal;
     this.signal = opts.signal ? AbortSignal.any([opts.signal, this.timeoutSignal]) : this.timeoutSignal;
   }
 
